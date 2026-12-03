@@ -1,0 +1,13 @@
+{
+  "name": "fable-film-app",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env.local server.js",
+    "dev": "node --watch --disable-warning=ExperimentalWarning --env-file-if-exists=.env.local server.js",
+    "webhook": "node --env-file-if-exists=.env.local scripts/webhook.js",
+    "test": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env.local test/e2e.js"
+  }
+}

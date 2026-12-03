@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kijklijst – films & series</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <a class="brand" href="/">🎬 <span>Kijklijst</span></a>
+    <nav>
+      <button data-tab="foryou" class="active">Voor jou</button>
+      <button data-tab="discover">Zoeken</button>
+      <button data-tab="watchlist">Watchlist <span id="count" class="pill">0</span></button>
+    </nav>
+    <button id="tg-open" class="ghost"><span class="dot" id="tg-dot"></span> <span class="tg-label">Telegram</span><span class="tg-short" aria-hidden="true">✈️</span></button>
+  </header>
+
+  <main>
+    <section id="foryou">
+      <div class="panel">
+        <div class="panel-row"><span class="panel-label">Mijn diensten</span><div id="services" class="chips"></div></div>
+        <div class="panel-row"><span class="panel-label">Mijn smaak</span><div id="taste" class="taste"></div></div>
+      </div>
+      <div class="bar">
+        <div class="filters" id="mode">
+          <button data-mode="tips" class="active">Tips voor jou</button>
+          <button data-mode="cal">Smaak afstemmen <span id="rated" class="pill">0</span></button>
+        </div>
+        <div class="filters" id="rtype">
+          <button data-type="all" class="active">Alles</button>
+          <button data-type="movie">Films</button>
+          <button data-type="tv">Series</button>
+        </div>
+        <button id="reload" class="ghost small">↻ Ververs tips</button>
+      </div>
+      <p id="foryou-hint" class="hint-line"></p>
+      <div id="recs" class="grid"></div>
+    </section>
+
+    <section id="discover" hidden>
+      <div class="search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="q" type="search" placeholder="Zoek een film of serie…" autocomplete="off" aria-label="Zoeken">
+      </div>
+      <h2 id="heading">Trending deze week</h2>
+      <div id="results" class="grid"></div>
+    </section>
+
+    <section id="watchlist" hidden>
+      <div class="filters" id="filters">
+        <button data-filter="all" class="active">Alles</button>
+        <button data-filter="todo">Nog te zien</button>
+        <button data-filter="seen">Gezien</button>
+      </div>
+      <div id="list" class="grid"></div>
+    </section>
+  </main>
+
+  <footer>Gegevens en afbeeldingen via <a href="https://www.themoviedb.org" target="_blank" rel="noopener">TMDb</a>. Dit product gebruikt de TMDb-API maar is niet door TMDb onderschreven of gecertificeerd.</footer>
+
+  <dialog id="tg">
+    <button class="close" data-close aria-label="Sluiten">✕</button>
+    <div id="tg-body"></div>
+  </dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
