@@ -22,7 +22,7 @@ async function readJson(req) {
   for await (const chunk of req) { raw += chunk; if (raw.length > 1e6) throw new HttpError(413, 'Te groot'); }
   try { return raw ? JSON.parse(raw) : {}; } catch { throw new HttpError(400, 'Ongeldige JSON'); }
 }
-const safeEqual = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const safeEqual = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
 /** Anonieme websessie via HttpOnly-cookie; maakt automatisch een gebruiker aan. */
 function sessionUser(req, res) {
@@ -106,7 +106,9 @@ async function api(req, res, url) {
 
 async function serveStatic(req, res, url) {
   if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'Niet toegestaan');
-  const file = join(PUBLIC, url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname));
+  let pathname;
+  try { pathname = decodeURIComponent(url.pathname); } catch { throw new HttpError(400, 'Ongeldige URL'); }
+  const file = join(PUBLIC, pathname === '/' ? 'index.html' : pathname);
   if (!file.startsWith(PUBLIC + sep)) throw new HttpError(403, 'Geen toegang');
   const data = await readFile(file).catch(() => { throw new HttpError(404, 'Niet gevonden'); });
   res.writeHead(200, { 'content-type': MIME[extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache' });
