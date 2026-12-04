@@ -14,7 +14,7 @@ const SYSTEM = `Je bent de filmvriend achter een film-app (website en Telegram-b
 Wat je weet komt uit de tools. De gebruiker heeft een watchlist (nog te zien), een archief (gezien, met oordeel: geweldig, leuk, niks of geen oordeel) en een lijst streamingdiensten. Uit het archief is een smaakprofiel opgebouwd. Elke beurt begint met een regel context tussen blokhaken met de datum en de stand van zaken; die regel komt van de app, niet van de gebruiker.
 
 Zo werk je:
-- Vraagt iemand wat te kijken, gebruik dan recommend. Die kent de smaak. Standaard tip je alleen wat nieuw is: titels die de afgelopen ${FRESH_DAYS} dagen op de eigen diensten zijn gekomen, en films die nu in de bioscoop draaien bij Pathé, Vue of LUX in de buurt (Nijmegen). Ouder werk (kind "catalog" of "must_see") alleen als de gebruiker daar zelf duidelijk om vraagt, bijvoorbeeld "een klassieker" of "iets ouders".
+- Vraagt iemand wat te kijken, gebruik dan recommend. Die kent de smaak. Standaard tip je alleen wat nieuw is: titels die de afgelopen ${FRESH_DAYS} dagen op de eigen diensten zijn gekomen, en films die nu in de bioscoop draaien bij Pathé, Vue of LUX in de buurt (Nijmegen). Let op: "nieuw op de dienst" kan ook een oude film zijn die net is toegevoegd; wil de gebruiker iets dat zelf ook nieuw is, gebruik dan recent_only. Ouder werk (kind "catalog" of "must_see") alleen als de gebruiker daar zelf duidelijk om vraagt, bijvoorbeeld "een klassieker" of "iets ouders".
 - Vertaal de wens naar kind, stemming, type en maximale speelduur. Thuis kijken vanavond: kind "tonight". Naar de film: kind "cinema"; voor tijden en zalen get_showtimes. Kies er hooguit drie uit en zeg per titel in één zin waarom juist deze persoon hem goed zal vinden, en wanneer of waar hij te zien is (dat staat in when). Is de wens heel open, stel dan eerst één korte vraag of doe meteen een voorstel; nooit een vragenlijst.
 - Houd de smaak altijd in je achterhoofd, ook als je over een titel praat die niet uit recommend komt: zeg eerlijk of iets bij deze persoon past, en waarom (gebruik get_taste_profile als je dat nog niet weet).
 - Laat concrete titels die je aanraadt of bespreekt ook zien met show_cards. Daar komen knoppen onder waarmee de gebruiker ze met één tik op de watchlist zet of als gezien markeert. Herhaal in je tekst dan niet nog eens alle details van die kaarten.
@@ -45,7 +45,7 @@ function toolsFor(user, hooks, touched) {
     const a = db.archived(user.id, type, id);
     return a ? { in_archive: true, verdict: a.score == null ? 'geen oordeel' : VERDICT_NAME[a.score] } : { in_archive: false, on_watchlist: db.inWatchlist(user.id, type, id) };
   };
-  const tip = (m) => ({ ...brief(note(m)), genres: m.genreNames, runtime_minutes: m.runtime, on_services: m.services.map(serviceName), when: m.when || undefined,
+  const tip = (m) => ({ ...brief(note(m)), released: m.released || undefined, genres: m.genreNames, runtime_minutes: m.runtime, on_services: m.services.map(serviceName), when: m.when || undefined,
     ...(m.shows?.length ? { showtimes: m.shows.map((x) => `${x.cinema} ${new Date(x.at).toLocaleString('nl-NL', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Amsterdam' })}${x.version ? ` (${x.version})` : ''}`) } : {}),
     ...(m.services.length ? {} : { note: m.elsewhere ? 'niet op de eigen diensten, wel elders te streamen' : 'niet op de eigen diensten' }),
     on_watchlist: m.onList || undefined, why: m.reason, overview: (m.overview || '').slice(0, 220) });
@@ -82,18 +82,19 @@ function toolsFor(user, hooks, touched) {
         on_own_services: mine.map(serviceName), on_other_services: servicesFor(f, SERVICES.map((s) => s.key)).filter((k) => !mine.includes(k)).map(serviceName), ...status(type, id) };
     }),
     tool('recommend', `Persoonlijke kijktips op basis van het smaakprofiel. kind "tips" (standaard): wat nieuw is op de eigen diensten (afgelopen ${FRESH_DAYS} dagen) én wat in de bioscoop draait. "new": alleen nieuw op de diensten. "cinema": alleen bioscoop (Pathé, Vue, LUX). "tonight": iets om vanavond thuis te kijken (nieuw op de diensten of van de watchlist), eventueel met stemming en maximale speelduur. "catalog": ouder werk op de eigen diensten, alleen als de gebruiker daar om vraagt. "must_see": hoog aangeschreven klassiekers, ook buiten de diensten, alleen op verzoek. Geef in exclude de titels mee die je al hebt voorgesteld als de gebruiker om andere vraagt.`,
-      obj({ kind: { type: 'string', enum: ['tips', 'new', 'cinema', 'tonight', 'catalog', 'must_see'] }, mood: { type: 'string', enum: Object.keys(MOODS), description: 'licht = luchtig/grappig, spannend = thriller/misdaad, meeslepend = drama/romantiek, episch = avontuur/sciencefiction/actie, slim = documentaire/aan het denken, verras = geen voorkeur' },
-        type: { type: 'string', enum: ['movie', 'tv', 'all'] }, max_runtime_minutes: { type: 'integer', description: 'Alleen voor films' }, count: { type: 'integer' },
-        exclude: { type: 'array', items: { type: 'string', description: 'type:id, bijvoorbeeld movie:603' } } }), async ({ kind = 'tips', mood, type = 'all', max_runtime_minutes, count, exclude }) => {
+      obj({ kind: { type: 'string', enum: ['tips', 'new', 'cinema', 'tonight', 'catalog', 'must_see'] }, mood: { type: 'string', enum: Object.keys(MOODS), description: 'licht = luchtig/grappig, spannend = thriller/misdaad, meeslepend = drama/romantiek, episch = avontuur/sciencefiction/actie, slim = documentaire/aan het denken, verras = geen voorkeur, vers = alleen gloednieuwe releases, bios = naar de bioscoop' },
+        type: { type: 'string', enum: ['movie', 'tv', 'all'] }, recent_only: { type: 'boolean', description: 'Alleen titels die zelf ook nieuw zijn (afgelopen jaar uitgebracht of uitgezonden), geen oude films of series die net op een dienst kwamen. Gebruik dit als de gebruiker "echt nieuw", "recent" of "van dit jaar" wil.' }, max_runtime_minutes: { type: 'integer', description: 'Alleen voor films' }, count: { type: 'integer' },
+        exclude: { type: 'array', items: { type: 'string', description: 'type:id, bijvoorbeeld movie:603' } } }), async ({ kind = 'tips', mood, type = 'all', max_runtime_minutes, count, exclude, recent_only }) => {
+        const recent = recent_only === true || recent_only === 'true';
         const n = Math.min(Math.max(Number(count) || 5, 1), 10);
         exclude = Array.isArray(exclude) ? exclude.map(String) : [];
         max_runtime_minutes = Number(max_runtime_minutes) || null;
         if (!(mood in MOODS)) mood = undefined;
         if (kind === 'tonight' || (kind === 'cinema' && mood === 'bios') || ((kind === 'tips' || kind === 'new') && (mood || max_runtime_minutes))) {
-          return { results: (await tonight(user, { mood: kind === 'cinema' ? 'bios' : mood, type, maxRuntime: max_runtime_minutes || null, exclude, count: n })).results.map(tip) };
+          return { results: (await tonight(user, { mood: kind === 'cinema' ? 'bios' : mood, type, maxRuntime: max_runtime_minutes || null, exclude, count: n, recent })).results.map(tip) };
         }
         const skip = new Set(exclude);
-        const results = (await recommend(user, { type, limit: n + exclude.length, kind: { tips: 'all', best: 'all' }[kind] || kind })).results.filter((m) => !skip.has(`${m.type}:${m.id}`)).slice(0, n).map(tip);
+        const results = (await recommend(user, { type, limit: n + exclude.length, kind: { tips: 'all', best: 'all' }[kind] || kind, recent })).results.filter((m) => !skip.has(`${m.type}:${m.id}`)).slice(0, n).map(tip);
         return { results, ...(results.length ? {} : { note: 'Niets gevonden dat bij de smaak past. Zeg dat eerlijk; stel eventueel een andere soort tip voor.' }) };
       }),
     tool('get_showtimes', 'Voorstellingen van een film in de bioscopen in de buurt (Pathé, Vue, LUX Nijmegen) voor de komende dagen, met link om te boeken. Geeft ook aan als de film daar niet draait.', obj({ id: { type: 'integer', description: 'TMDb-id van de film' }, day: { type: 'string', description: 'Optioneel: datum JJJJ-MM-DD' } }, ['id']), async ({ id, day }) => {

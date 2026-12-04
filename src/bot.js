@@ -40,7 +40,7 @@ const help = () => `${chatEnabled
   : 'Stuur me een <b>film- of serietitel</b> en ik zoek hem op. Met de knoppen zet je hem op je watchlist of in je archief.'}
 
 /tips – nieuw op je diensten en in de bios, op jouw smaak
-/nieuw – wat de afgelopen maand op je diensten kwam
+/nieuw – wat de afgelopen maand op je diensten kwam (/nieuw vers: alleen nieuwe releases)
 /bios – wat er bij Pathé, Vue en LUX draait voor jou
 /vanavond – drie titels voor nu, op jouw stemming
 /tip – één tip, nu meteen
@@ -104,15 +104,17 @@ function cardView(user, m, extraRow) {
 }
 const TIP_TITLE = { all: '✨ <b>Nieuw voor jou</b> – op je diensten en in de bios', new: `📺 <b>Nieuw op je diensten</b> – afgelopen ${FRESH_DAYS} dagen`, cinema: '🎟 <b>In de bioscoop</b> – Pathé, Vue en LUX' };
 const TIP_EMPTY = { all: 'nu niets nieuws op je diensten of in de bios', new: `de afgelopen ${FRESH_DAYS} dagen niets op je diensten gezien`, cinema: 'nu niets in de bioscoop gevonden' };
-function tipsView(user, { results, profile }, kind = 'all') {
-  if (!results.length) return { text: `🤔 Ik heb ${TIP_EMPTY[kind]} dat bij je smaak past. Kies eventueel meer diensten op de website, of vraag me gewoon iets.`, reply_markup: { inline_keyboard: [] } };
+function tipsView(user, { results, profile }, kind = 'all', recent = false) {
+  // Wisselknop: alles wat nieuw op je dienst/in de bios is, of alleen wat zelf ook nieuw is (geen oude film die net is toegevoegd).
+  const toggle = kind === 'cinema' ? [] : [[{ text: recent ? '📚 Ook oudere titels die net op een dienst kwamen' : '🆕 Alleen nieuwe releases', callback_data: `f:${kind}:${recent ? 0 : 1}` }]];
+  if (!results.length) return { text: `🤔 Ik heb ${TIP_EMPTY[kind]}${recent ? ' (alleen nieuwe releases)' : ''} dat bij je smaak past. Kies eventueel meer diensten op de website, of vraag me gewoon iets.`, reply_markup: { inline_keyboard: toggle } };
   const lines = results.map((m, i) =>
     `${i + 1}. ${icon(m.type)} <b>${esc(label(m))}</b>${m.rating ? ` · ⭐ ${m.rating}` : ''}${m.when ? `\n     📅 ${esc(m.when)}` : ''}\n     <i>${esc(m.reason)}</i>`);
   const taste = profile.genres.length ? `Jouw smaak: ${esc(profile.genres.join(' · '))}\n\n` : '';
   const hint = profile.count < 5 ? '\n\n💡 Hoe meer je beoordeelt, hoe persoonlijker de tips. Stuur gerust een lijst met films die je goed vond.' : '';
   return {
-    text: `${TIP_TITLE[kind]}\n\n${taste}${lines.join('\n')}\n\n➕ = op je watchlist · 👁 = al gezien${hint}`,
-    reply_markup: { inline_keyboard: results.map((m) => [listButton(user, m), { text: '👁', callback_data: `a:${m.type}:${m.id}` }]) },
+    text: `${TIP_TITLE[kind]}${recent ? ' · 🆕 alleen nieuwe releases' : ''}\n\n${taste}${lines.join('\n')}\n\n➕ = op je watchlist · 👁 = al gezien${hint}`,
+    reply_markup: { inline_keyboard: [...results.map((m) => [listButton(user, m), { text: '👁', callback_data: `a:${m.type}:${m.id}` }]), ...toggle] },
   };
 }
 const rateView = (m) => ({
@@ -243,12 +245,13 @@ async function onMessage(msg) {
     case 'tips': case 'nieuw': case 'bios': case 'bioscoop': {
       const kind = { tips: 'all', nieuw: 'new', bios: 'cinema', bioscoop: 'cinema' }[cmd.toLowerCase()];
       await tg('sendChatAction', { chat_id: chat, action: 'typing' }).catch(() => {});
+      const recent = /\b(vers|recent|echt|gloednieuw)\b/i.test(arg);
       let recs;
-      try { recs = await recommend(user, { kind, type: /^films?$/i.test(arg) ? 'movie' : /^series?$/i.test(arg) ? 'tv' : 'all', limit: kind === 'all' ? 8 : 8 }); } catch (err) {
+      try { recs = await recommend(user, { kind, recent, type: /\bfilms?\b/i.test(arg) ? 'movie' : /\bseries?\b/i.test(arg) ? 'tv' : 'all', limit: 8 }); } catch (err) {
         console.error('tips mislukt:', err.message);
         return send(chat, '⚠️ Tips ophalen lukt nu even niet. Probeer het zo nog eens.');
       }
-      return sendView(chat, tipsView(user, recs, kind));
+      return sendView(chat, tipsView(user, recs, kind, recent));
     }
     case 'tip': return sendTip({ ...user, telegram_chat_id: chat });
     case 'vanavond': return sendView(chat, moodView());
@@ -282,6 +285,11 @@ async function onCallback(cb) {
     return sendTonight(chat, user, a1, Math.min(Math.max(Number(a2) || 1, 1), 4));
   }
   if (action === 'n') { await answer(); return sendTip({ ...user, telegram_chat_id: chat }); }
+  if (action === 'f') { // wisselen tussen alle nieuwe tips en alleen nieuwe releases
+    if (!['all', 'new'].includes(a1)) return answer('Deze knop werkt niet meer.');
+    await answer('Even kijken…');
+    return edit(tipsView(user, await recommend(user, { kind: a1, recent: a2 === '1', limit: 8 }), a1, a2 === '1'));
+  }
   if (action === 'o') {
     if (!db.NOTIFY_MODES.includes(a1)) return answer('Deze knop werkt niet meer.');
     db.setNotify(user.id, a1);

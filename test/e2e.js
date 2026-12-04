@@ -28,8 +28,8 @@ const MOVIES = [
   film(680, 'Pulp Fiction', '1994-09-10', [G.crime], 337, 154, P.tarantino, { vote_average: 8.5 }),
   film(13, 'Forrest Gump', '1994-06-23', [G.drama, G.comedy], 337, 142, P.zemeckis, { vote_average: 8.5 }),
   { id: 1396, media_type: 'tv', name: 'Breaking Bad <&>', first_air_date: '2008-01-20', poster_path: null, vote_average: 8.9, vote_count: 9000, genres: [G.drama, G.crime], provider: 8, episode_run_time: [47], creator: P.gilligan, kw: 2, overview: 'Scheikundeleraar wordt drugsbaron.' },
-  { id: 1399, media_type: 'tv', name: 'Game of Thrones', first_air_date: '2011-04-17', poster_path: null, vote_average: 8.4, vote_count: 9000, genres: [G.drama, G.tvscifi], provider: 1899, episode_run_time: [60], kw: 2, overview: 'Strijd om de troon.' },
-  { id: 66732, media_type: 'tv', name: 'Stranger Things', first_air_date: '2016-07-15', poster_path: null, vote_average: 8.6, vote_count: 9000, genres: [G.tvscifi, G.mystery], provider: 8, episode_run_time: [50], kw: 2, overview: 'Kinderen en het ondersteboven.' },
+  { id: 1399, media_type: 'tv', name: 'Game of Thrones', first_air_date: '2011-04-17', poster_path: null, vote_average: 8.4, vote_count: 9000, genres: [G.drama, G.tvscifi], provider: 1899, episode_run_time: [60], kw: 2, overview: 'Strijd om de troon.', seasons: [{ season_number: 8, air_date: '2019-04-14' }] },
+  { id: 66732, media_type: 'tv', name: 'Stranger Things', first_air_date: '2016-07-15', poster_path: null, vote_average: 8.6, vote_count: 9000, genres: [G.tvscifi, G.mystery], provider: 8, episode_run_time: [50], kw: 2, overview: 'Kinderen en het ondersteboven.', seasons: [{ season_number: 5, air_date: new Date(Date.now() - 10 * 864e5).toISOString().slice(0, 10) }] },
   { id: 500, media_type: 'person', name: 'Iemand' },
 ];
 const brief = ({ genres, provider, director, creator, kw, runtime, episode_run_time, ...m }) => ({ ...m, genre_ids: (genres || []).map((g) => g.id) });
@@ -42,7 +42,7 @@ const today = (plus = 0) => new Date(Date.now() + plus * 864e5).toLocaleDateStri
 // Wat er vandaag "nieuw" is op de diensten volgens de JustWatch-stand-in.
 const JW_TODAY = [{ id: 577922, title: 'Tenet', pkg: 'mxx' }, { id: 374720, title: 'Dunkirk', pkg: 'vil' }, { id: 116149, title: 'Paddington', pkg: 'nfx' },
   { id: 13, title: 'Forrest Gump', pkg: 'dnp' }, { id: 680, title: 'Pulp Fiction', pkg: 'dnp' }, { id: 66732, title: 'Stranger Things', pkg: 'nfx', season: 5 },
-  { id: 1399, title: 'Game of Thrones', pkg: 'mxx', season: 1 }];     // antwoorden die de stand-in voor het taalmodel achter elkaar geeft
+  { id: 1399, title: 'Game of Thrones', pkg: 'mxx', season: 8 }]; // GoT: oude serie die net op HBO Max kwam; Stranger Things: echt nieuw seizoen     // antwoorden die de stand-in voor het taalmodel achter elkaar geeft
 const aiText = (content) => ({ role: 'assistant', content });
 const aiTool = (name, input) => ({ role: 'assistant', content: null, tool_calls: [{ id: `call_${aiHits.length}_${name}`, type: 'function', function: { name, arguments: JSON.stringify(input) } }] });
 const mock = http.createServer(async (req, res) => {
@@ -527,6 +527,29 @@ try {
     const r = (await web('POST', '/api/tonight', { mood: 'bios' })).data.results;
     assert.deepEqual(titles(r), ['Oppenheimer']);
     assert.ok(r[0].shows.length && r[0].shows.every((x) => x.cinema === 'Vue Nijmegen' && x.url.endsWith('/kopen/1')), 'voorstellingen met boekingslink');
+  });
+
+  await step('nieuwe seizoenen: alleen echt nieuwe; "alleen nieuwe releases"', async () => {
+    await web('POST', '/api/archive', { type: 'tv', id: 1399, score: 2 });  // Game of Thrones geweldig, maar seizoen 8 is van 2019
+    await web('POST', '/api/archive', { type: 'tv', id: 66732, score: 2 }); // Stranger Things geweldig, seizoen 5 is net uit
+    const flat = (await web('GET', '/api/feed')).data.sections.flatMap((s) => s.items);
+    assert.ok(!flat.some((m) => m.id === 1399), 'gezien en alleen opnieuw op een dienst gezet: geen tip');
+    const st = flat.find((m) => m.id === 66732);
+    assert.match(st?.reason || '', /Nieuw seizoen van een serie die je geweldig vond/);
+    const recent = (await web('GET', '/api/feed?recent=1')).data.sections.filter((s) => s.key !== 'watchlist').flatMap((s) => s.items);
+    assert.deepEqual(titles(recent), ['Stranger Things'], 'alleen wat zelf ook nieuw is (Tenet van 2020 valt weg)');
+    assert.deepEqual(titles((await web('POST', '/api/tonight', { mood: 'vers' })).data.results), ['Stranger Things'], 'stemming gloednieuw');
+    await say('/nieuw'); show('/nieuw');
+    const msg = last('sendMessage');
+    const toggle = buttons(msg).find((b) => b.callback_data === 'f:new:1');
+    assert.ok(toggle, 'knop "alleen nieuwe releases"');
+    await press({ id: 900, reply_markup: msg.reply_markup }, 'f:new:1'); show('alleen nieuwe releases');
+    const edited = last('editMessageText');
+    assert.match(edited.text, /alleen nieuwe releases[\s\S]*Stranger Things/);
+    assert.ok(!/Tenet/.test(edited.text));
+    assert.ok(buttons(edited).some((b) => b.callback_data === 'f:new:0'), 'en weer terug');
+    await say('/nieuw vers');
+    assert.match(last('sendMessage').text, /alleen nieuwe releases/);
   });
 
   await step('webchat: zelfde gesprek als Telegram, kaarten op de website', async () => {

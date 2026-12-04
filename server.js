@@ -130,7 +130,7 @@ async function api(req, res, url) {
     db.setNotify(user.id, mode);
     return json(res, 200, await fresh(user));
   }
-  if (route === 'GET /feed') return json(res, 200, await feed(user, { type: url.searchParams.get('type') || 'all' }));
+  if (route === 'GET /feed') return json(res, 200, await feed(user, { type: url.searchParams.get('type') || 'all', recent: url.searchParams.get('recent') === '1' }));
   if (route === 'POST /tonight') {
     const body = await readJson(req);
     const exclude = Array.isArray(body.exclude) ? body.exclude.filter((k) => /^(movie|tv):\d{1,10}$/.test(k)).slice(0, 60) : [];

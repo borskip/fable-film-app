@@ -10,6 +10,8 @@ import { cinemaProgramme, cinemaStatus } from './cinema.js';
 
 /** Hoe lang iets als "nieuw op je dienst" telt. */
 export const FRESH_DAYS = 30;
+/** "Echt nieuw": film uitgebracht, of (nieuw seizoen van een) serie uitgezonden in het afgelopen jaar. */
+export const RECENT_DAYS = 365;
 
 // TV-genres van TMDb wijken af van filmgenres; het profiel rekent in filmgenres.
 const TV2MOVIE = { 10759: [28, 12], 10765: [878, 14], 10768: [10752] };
@@ -180,7 +182,12 @@ async function buildPool(user) {
     const kScore = clamp(keywordsOf(f).reduce((s, k) => s + p.aff(`k:${k.id}`) * rare(k.id), 0) / 2);
     const pScore = clamp(people.slice(0, 3).reduce((s, x) => s + x.a, 0) * 1.4);
     const gScore = genreScore(m.genres);
-    const seasonReason = c.season && c.seenBefore ? `Nieuw seizoen van een serie die je ${c.seenBefore.score === 2 ? 'geweldig' : 'leuk'} vond` : null;
+    // Is het nieuwe seizoen echt nieuw, of is een oude serie alleen (opnieuw) op een dienst gezet? Kijk naar de uitzenddatum.
+    const seasonAired = c.season ? (f.seasons || []).find((x) => x.season_number === c.season)?.air_date || null : null;
+    const season = c.season && seasonAired && seasonAired >= isoDaysAgo(RECENT_DAYS) ? c.season : null;
+    if (c.seenBefore && !season) return; // al gezien en niets echt nieuws aan
+    const released = m.type === 'movie' ? f.release_date || null : seasonAired && season ? seasonAired : f.last_episode_to_air?.air_date || f.first_air_date || null;
+    const seasonReason = season && c.seenBefore ? `Nieuw seizoen van een serie die je ${c.seenBefore.score === 2 ? 'geweldig' : 'leuk'} vond` : null;
     const score = (seasonReason ? 1.2 * (c.seenBefore.score / 2) : 0) + 1.3 * clamp(c.rec / maxRec) + gScore + 0.8 * quality(m) + 0.9 * kScore + 0.8 * pScore
       + 0.25 * p.aff(`d:${decadeOf(m.year)}`) + 0.2 * p.aff(`l:${f.original_language}`);
     // JustWatch weet het eerder dan TMDb: staat iets volgens JustWatch net op je dienst, dan telt dat.
@@ -198,7 +205,7 @@ async function buildPool(user) {
       genres: canon(m.genres), genreNames: m.genres.map((g) => names[g]).filter(Boolean).slice(0, 3), runtime: runtimeOf(f),
       services, elsewhere: !services.length && servicesFor(f, allKeys).length > 0, available: !selected.length || services.length > 0,
       reason, peopleReason, score, gScore, pScore, tags: c.tags, seed: c.seed && c.rec > 0 ? c.seed : null, onList: onList.has(key(m)),
-      addedAt: c.addedAt || null, season: c.season || null, followUp: !!seasonReason, cinema: c.cinema || null, soon: c.soon || false,
+      addedAt: c.addedAt || null, season, released, recent: !!released && released >= isoDaysAgo(RECENT_DAYS), followUp: !!seasonReason, cinema: c.cinema || null, soon: c.soon || false,
     });
   });
   items.sort((a, b) => b.score - a.score);
@@ -287,9 +294,9 @@ const isCinema = (c) => !!c.cinema;
 const nowPlaying = (c) => isCinema(c) && (nextShows(c.cinema, { limit: 1 }).length > 0 || c.cinema.some((x) => (x.days || []).some((d) => d > ymd(Date.now())))); // vandaag telt alleen met een voorstelling die nog moet komen
 
 /** De feed voor de website: nieuw op je diensten en in de bioscoop, op je smaak. Geeft { sections, profile }. */
-export async function feed(user, { type = 'all' } = {}) {
+export async function feed(user, { type = 'all', recent = false } = {}) {
   const { items, profile, selected, freshSource } = await pool(user);
-  const list = byType(items, type);
+  const list = byType(items, type).filter((c) => !recent || c.recent);
   const fits = fitsTaste(profile);
   const used = new Set();
   const sections = [];
@@ -310,12 +317,13 @@ export async function feed(user, { type = 'all' } = {}) {
 
 /**
  * Platte lijst met tips (voor /tips in Telegram en voor de chat).
+ * recent: alleen wat zelf ook nieuw is (afgelopen jaar uitgebracht of uitgezonden), niet een oude film die net op een dienst kwam.
  * kind: 'all' (nieuw + bioscoop, standaard) | 'new' | 'cinema' | 'catalog' (ouder werk op je diensten) | 'must_see' (ook buiten je diensten).
  */
-export async function recommend(user, { type = 'all', limit = 12, kind = 'all', mustSee = false } = {}) {
+export async function recommend(user, { type = 'all', limit = 12, kind = 'all', mustSee = false, recent = false } = {}) {
   const { items, profile } = await pool(user);
   if (mustSee) kind = 'must_see';
-  const list = byType(items, type).filter((c) => !c.onList);
+  const list = byType(items, type).filter((c) => !c.onList && (!recent || c.recent));
   const fits = fitsTaste(profile);
   const pools = {
     all: list.filter((c) => (isFresh(c) || nowPlaying(c)) && fits(c)),
@@ -336,13 +344,14 @@ export const MOODS = {
   episch: { label: '🚀 Avontuur', fit: { 12: 1, 878: 1, 14: 1, 28: 0.7 }, avoid: [] },
   slim: { label: '🧠 Aan het denken', fit: { 99: 1, 9648: 0.8, 36: 0.8, 878: 0.6 }, avoid: [] },
   verras: { label: '🎲 Verras me', fit: null, avoid: [] },
+  vers: { label: '🆕 Gloednieuw', fit: null, avoid: [], recentOnly: true },
   bios: { label: '🎟 Naar de bios', fit: null, avoid: [], cinema: true },
 };
 /**
  * Vanavond-keuze: drie titels die nieuw zijn op je diensten (of op je watchlist staan), afgestemd op waar je zin in hebt.
  * mood "bios": wat vandaag (of anders eerstdaags) draait. maxRuntime in minuten (alleen films); exclude: ["movie:1", …] om andere te krijgen.
  */
-export async function tonight(user, { mood = 'verras', type = 'all', maxRuntime = null, exclude = [], count = 3 } = {}) {
+export async function tonight(user, { mood = 'verras', type = 'all', maxRuntime = null, exclude = [], count = 3, recent = false } = {}) {
   const { items, profile } = await pool(user);
   const m = MOODS[mood] || MOODS.verras;
   const skip = new Set(exclude);
@@ -351,8 +360,9 @@ export async function tonight(user, { mood = 'verras', type = 'all', maxRuntime 
   const today = ymd(Date.now());
   const source = m.cinema
     ? items.filter((c) => nowPlaying(c) && fitsMe(c))
-    : byType(items, type).filter((c) => c.available && ((isFresh(c) && fitsMe(c)) || c.onList));
-  const fits = source.filter((c) => !skip.has(key(c))
+    : byType(items, type).filter((c) => c.available && ((isFresh(c) && fitsMe(c)) || (c.onList && !m.recentOnly)));
+  const recentOnly = recent || m.recentOnly;
+  const fits = source.filter((c) => !skip.has(key(c)) && (!recentOnly || c.recent)
     && !(maxRuntime && c.type === 'movie' && (!c.runtime || c.runtime > maxRuntime))
     && !(m.fit && fit(c) < 0.3) && !c.genres.some((g) => m.avoid.includes(g)));
   const rank = (c) => c.score + 2.2 * fit(c) + (c.onList ? 0.5 : 0) + (m.cinema && nextShows(c.cinema, { limit: 1, day: today }).length ? 0.8 : 0);

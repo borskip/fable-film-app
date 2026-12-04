@@ -5,7 +5,7 @@ const key = (m) => `${m.type}:${m.id}`;
 const state = {
   watchlist: [], archive: [], hidden: [], telegram: { linked: false }, services: [], allServices: [], moods: [],
   results: [], error: null, code: null,
-  tab: 'foryou', mode: 'feed', rtype: 'all',
+  tab: 'foryou', mode: 'feed', rtype: 'all', recent: false,
   feed: null, feedError: null, feedStale: false, profile: { count: 0, genres: [], people: [], themes: [] },
   tonight: { mood: null, type: 'all', len: 0, picks: null, loading: false, shown: [], error: null },
   cal: null,                                   // wachtrij met bekende titels om te beoordelen
@@ -108,7 +108,9 @@ function renderForYou() {
   $('#taste').innerHTML = bits.length ? `${bits.join(' · ')} <span>(op basis van ${n} beoordeling${n === 1 ? '' : 'en'})</span>`
     : 'Nog onbekend. Beoordeel wat je gezien hebt met ❤️ 👍 👎, of <button class="link" data-import>plak een lijst met films</button> die je goed vond.';
   const cal = state.mode === 'cal';
-  $('#rtype').hidden = $('#reload').hidden = cal;
+  $('#rtype').hidden = $('#reload').hidden = $('#recent').hidden = cal;
+  $('#recent').classList.toggle('active', state.recent);
+  $('#recent').setAttribute('aria-pressed', state.recent);
   $('#tonight').hidden = cal;
   $('#reload').classList.toggle('active', state.feedStale);
   $('#reload').textContent = state.feedStale ? '↻ Ververs tips (smaak gewijzigd)' : '↻ Ververs tips';
@@ -265,7 +267,7 @@ async function loadFeed() {
   state.feed = null; state.feedError = null; state.feedStale = false;
   render();
   try {
-    const data = await api('GET', `/feed?type=${state.rtype}`);
+    const data = await api('GET', `/feed?type=${state.rtype}${state.recent ? '&recent=1' : ''}`);
     if (seq !== feedSeq) return;
     state.feed = data.sections; state.profile = data.profile;
   } catch (err) {
@@ -373,6 +375,7 @@ $('#rtype').addEventListener('click', (e) => {
   loadFeed();
 });
 $('#reload').addEventListener('click', loadFeed);
+$('#recent').addEventListener('click', () => { state.recent = !state.recent; loadFeed(); });
 $('#services').addEventListener('click', async (e) => {
   const k = e.target.dataset.service;
   if (!k) return;
