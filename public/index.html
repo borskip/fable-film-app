@@ -14,6 +14,8 @@
       <button data-tab="foryou" class="active">Voor jou</button>
       <button data-tab="discover">Zoeken</button>
       <button data-tab="watchlist">Watchlist <span id="count" class="pill">0</span></button>
+      <button data-tab="archive">Archief <span id="acount" class="pill quiet">0</span></button>
+      <button data-tab="chat">💬 Chat</button>
     </nav>
     <button id="tg-open" class="ghost"><span class="dot" id="tg-dot"></span> <span class="tg-label">Telegram</span><span class="tg-short" aria-hidden="true">✈️</span></button>
   </header>
@@ -24,9 +26,31 @@
         <div class="panel-row"><span class="panel-label">Mijn diensten</span><div id="services" class="chips"></div></div>
         <div class="panel-row"><span class="panel-label">Mijn smaak</span><div id="taste" class="taste"></div></div>
       </div>
+
+      <div class="tonight" id="tonight">
+        <div class="tonight-head">
+          <h3>🍿 Wat kijk ik vanavond?</h3>
+          <p>Kies waar je zin in hebt: drie titels die deze maand nieuw zijn op je diensten of op je watchlist staan, of 🎟 wat er in de bios draait.</p>
+        </div>
+        <div class="chips" id="moods"></div>
+        <div class="tonight-opts">
+          <div class="filters" id="ttype">
+            <button data-ttype="all" class="active">Film of serie</button>
+            <button data-ttype="movie">Film</button>
+            <button data-ttype="tv">Serie</button>
+          </div>
+          <div class="filters" id="tlen">
+            <button data-len="0" class="active">Lengte maakt niet uit</button>
+            <button data-len="105">Korter dan 1u45</button>
+            <button data-len="135">Korter dan 2u15</button>
+          </div>
+        </div>
+        <div id="picks" class="picks"></div>
+      </div>
+
       <div class="bar">
         <div class="filters" id="mode">
-          <button data-mode="tips" class="active">Tips voor jou</button>
+          <button data-mode="feed" class="active">Tips voor jou</button>
           <button data-mode="cal">Smaak afstemmen <span id="rated" class="pill">0</span></button>
         </div>
         <div class="filters" id="rtype">
@@ -34,10 +58,11 @@
           <button data-type="movie">Films</button>
           <button data-type="tv">Series</button>
         </div>
+        <button class="ghost small" data-import>📥 Lijst importeren</button>
         <button id="reload" class="ghost small">↻ Ververs tips</button>
       </div>
       <p id="foryou-hint" class="hint-line"></p>
-      <div id="recs" class="grid"></div>
+      <div id="feed"></div>
     </section>
 
     <section id="discover" hidden>
@@ -50,12 +75,31 @@
     </section>
 
     <section id="watchlist" hidden>
-      <div class="filters" id="filters">
-        <button data-filter="all" class="active">Alles</button>
-        <button data-filter="todo">Nog te zien</button>
-        <button data-filter="seen">Gezien</button>
-      </div>
+      <p class="hint-line">Nog te zien. Gezien? Geef je oordeel en de titel verhuist naar je archief.</p>
       <div id="list" class="grid"></div>
+    </section>
+
+    <section id="archive" hidden>
+      <div class="bar">
+        <div class="filters" id="afilters"></div>
+        <input id="aq" class="mini-search" type="search" placeholder="Zoek in je archief…" autocomplete="off" aria-label="Zoek in je archief">
+        <button class="ghost small" data-import>📥 Lijst importeren</button>
+      </div>
+      <p id="asummary" class="hint-line"></p>
+      <div id="alist" class="grid"></div>
+      <button id="amore" class="ghost more" hidden>Toon meer</button>
+    </section>
+
+    <section id="chat" hidden>
+      <div class="chat-head">
+        <p class="hint-line">Praat met je filmvriend: “iets spannends voor vanavond”, “wat draait er bij LUX dat bij me past?” of “gisteren Dune gezien, geweldig”. Is Telegram gekoppeld, dan loopt het gesprek daar gewoon door.</p>
+        <button id="chat-reset" class="ghost small">🧹 Nieuw gesprek</button>
+      </div>
+      <div id="chat-log" class="chat-log" aria-live="polite"></div>
+      <form id="chat-form" class="chat-form">
+        <textarea id="chat-input" rows="1" placeholder="Typ een bericht…" aria-label="Bericht" maxlength="2000"></textarea>
+        <button class="btn" id="chat-send">Stuur</button>
+      </form>
     </section>
   </main>
 
@@ -64,6 +108,10 @@
   <dialog id="tg">
     <button class="close" data-close aria-label="Sluiten">✕</button>
     <div id="tg-body"></div>
+  </dialog>
+  <dialog id="imp" class="wide">
+    <button class="close" data-close aria-label="Sluiten">✕</button>
+    <div id="imp-body"></div>
   </dialog>
   <div id="toast" role="status" aria-live="polite"></div>
   <script type="module" src="/app.js"></script>

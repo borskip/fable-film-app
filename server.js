@@ -2,11 +2,16 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, resolve, sep } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
-import { PORT, TG_SECRET, TG_TOKEN, TMDB_KEY } from './src/config.js';
+import { PORT, TG_SECRET, TG_TOKEN, TMDB_KEY, LLM } from './src/config.js';
 import * as db from './src/db.js';
 import { search, trending, details } from './src/tmdb.js';
 import { handleUpdate, botUsername } from './src/bot.js';
-import { recommend, calibrate } from './src/recommend.js';
+import { feed, tonight, calibrate, MOODS } from './src/recommend.js';
+import { preview, commit } from './src/import.js';
+import { chat, chatEnabled, transcript } from './src/chat.js';
+import { startScheduler } from './src/notify.js';
+import { refreshJustWatch, justWatchStatus } from './src/justwatch.js';
+import { cinemaProgramme, cinemaStatus } from './src/cinema.js';
 import { SERVICES, validServices } from './src/services.js';
 
 const PUBLIC = resolve(import.meta.dirname, 'public');
@@ -41,12 +46,30 @@ function mediaRef(type, id) {
 }
 const state = async (user) => ({
   watchlist: db.getWatchlist(user.id),
-  telegram: { linked: user.telegram_chat_id != null, name: user.telegram_name, bot: await botUsername() },
-  ratings: Object.fromEntries(db.getRatings(user.id).map((r) => [`${r.type}:${r.id}`, r.score])),
+  archive: db.getArchive(user.id),
+  hidden: db.getHidden(user.id).map((m) => `${m.type}:${m.id}`),
+  telegram: { linked: user.telegram_chat_id != null, name: user.telegram_name, bot: await botUsername(), notify: db.getNotify(user), chat: chatEnabled },
+  chat: { enabled: chatEnabled, version: db.chatVersion(user.id) },
   services: db.getServices(user),
   allServices: SERVICES.map(({ key, name }) => ({ key, name })),
+  moods: Object.entries(MOODS).map(([key, m]) => ({ key, label: m.label })),
 });
 const fresh = (user) => state(db.userByToken(user.token));
+
+// Telegram-updates: per chat na elkaar afhandelen, en elke update maar één keer (Telegram stuurt opnieuw als het antwoord lang duurt).
+const queues = new Map(), seenUpdates = new Set();
+function enqueue(update) {
+  if (update.update_id != null) {
+    if (seenUpdates.has(update.update_id)) return Promise.resolve();
+    seenUpdates.add(update.update_id);
+    if (seenUpdates.size > 2000) seenUpdates.delete(seenUpdates.values().next().value);
+  }
+  const chat = update.message?.chat?.id ?? update.callback_query?.message?.chat?.id ?? 0;
+  const job = (queues.get(chat) || Promise.resolve()).then(() => handleUpdate(update)).catch((err) => console.error('webhook-fout:', err.message));
+  queues.set(chat, job);
+  job.finally(() => { if (queues.get(chat) === job) queues.delete(chat); });
+  return job;
+}
 
 async function api(req, res, url) {
   const path = url.pathname.slice(4);
@@ -54,9 +77,8 @@ async function api(req, res, url) {
 
   if (route === 'POST /telegram/webhook') {
     if (!TG_SECRET || !safeEqual(String(req.headers['x-telegram-bot-api-secret-token'] || ''), TG_SECRET)) throw new HttpError(401, 'Geen toegang');
-    const update = await readJson(req);
-    // Altijd 200 teruggeven: anders blijft Telegram dezelfde update opnieuw sturen.
-    await handleUpdate(update).catch((err) => console.error('webhook-fout:', err.message));
+    // Altijd 200 teruggeven, en niet langer dan een paar seconden laten wachten: een gesprek met het taalmodel loopt op de achtergrond door.
+    await Promise.race([enqueue(await readJson(req)), new Promise((r) => setTimeout(r, 4000))]);
     return json(res, 200, { ok: true });
   }
 
@@ -71,24 +93,29 @@ async function api(req, res, url) {
     db.addItem(user.id, await details(...mediaRef(body.type, body.id))); // titelgegevens komen van TMDb, niet van de client
     return json(res, 200, await state(user));
   }
-  const item = /^\/watchlist\/(\w+)\/(\d+)$/.exec(path);
-  if (item && req.method === 'DELETE') {
-    db.removeItem(user.id, ...mediaRef(item[1], item[2]));
+  const item = /^\/(watchlist|archive|hidden)\/(\w+)\/(\d+)(\/restore)?$/.exec(path);
+  if (item && req.method === 'DELETE' && !item[4]) {
+    const [type, id] = mediaRef(item[2], item[3]);
+    ({ watchlist: db.removeItem, archive: db.unarchive, hidden: db.unhideItem })[item[1]](user.id, type, id);
     return json(res, 200, await state(user));
   }
-  if (item && req.method === 'PATCH') {
-    db.setWatched(user.id, ...mediaRef(item[1], item[2]), !!(await readJson(req)).watched);
+  if (item && item[1] === 'archive' && item[4] && req.method === 'POST') { // toch nog (eens) kijken: van archief terug naar de watchlist
+    const [type, id] = mediaRef(item[2], item[3]);
+    const m = await details(type, id);
+    db.unarchive(user.id, type, id); db.addItem(user.id, m);
     return json(res, 200, await state(user));
   }
-  if (route === 'POST /rating') { // score: 2 geweldig, 1 leuk, -1 niks, 0 verbergen, null wissen
+  if (route === 'POST /archive') { // gezien. score: 2 geweldig, 1 leuk, -1 niks, null = oordeel wissen; weggelaten = oordeel laten staan
     const body = await readJson(req);
     const [type, id] = mediaRef(body.type, body.id);
-    if (body.score == null) db.clearRating(user.id, type, id);
-    else {
-      if (![2, 1, 0, -1].includes(body.score)) throw new HttpError(400, 'Ongeldige beoordeling');
-      db.setRating(user.id, await details(type, id), body.score);
-      if (body.score !== 0) db.setWatched(user.id, type, id, true); // beoordeeld = gezien
-    }
+    if (body.score !== undefined && ![2, 1, -1, null].includes(body.score)) throw new HttpError(400, 'Ongeldige beoordeling');
+    db.archiveItem(user.id, await details(type, id), body.score, 'web');
+    return json(res, 200, await state(user));
+  }
+  if (route === 'POST /hidden') { // niet voor mij: komt niet meer terug in tips
+    const body = await readJson(req);
+    const [type, id] = mediaRef(body.type, body.id);
+    db.hideItem(user.id, await details(type, id)); db.removeItem(user.id, type, id);
     return json(res, 200, await state(user));
   }
   if (route === 'PUT /services') {
@@ -97,10 +124,44 @@ async function api(req, res, url) {
     db.setServices(user.id, [...new Set(services)]);
     return json(res, 200, await fresh(user));
   }
-  if (route === 'GET /recommendations') return json(res, 200, await recommend(user, { type: url.searchParams.get('type') || 'all' }));
+  if (route === 'PUT /notify') {
+    const { mode } = await readJson(req);
+    if (!db.NOTIFY_MODES.includes(mode)) throw new HttpError(400, 'Onbekende instelling');
+    db.setNotify(user.id, mode);
+    return json(res, 200, await fresh(user));
+  }
+  if (route === 'GET /feed') return json(res, 200, await feed(user, { type: url.searchParams.get('type') || 'all' }));
+  if (route === 'POST /tonight') {
+    const body = await readJson(req);
+    const exclude = Array.isArray(body.exclude) ? body.exclude.filter((k) => /^(movie|tv):\d{1,10}$/.test(k)).slice(0, 60) : [];
+    const maxRuntime = Number.isInteger(body.maxRuntime) && body.maxRuntime > 0 ? body.maxRuntime : null;
+    return json(res, 200, await tonight(user, { mood: String(body.mood || 'verras'), type: String(body.type || 'all'), maxRuntime, exclude }));
+  }
   if (route === 'GET /calibrate') return json(res, 200, { results: await calibrate(user) });
+  if (route === 'POST /import/preview') {
+    const { text } = await readJson(req);
+    if (typeof text !== 'string' || !text.trim()) throw new HttpError(400, 'Plak eerst een lijst met titels');
+    return json(res, 200, { items: await preview(user, text.slice(0, 40000)) });
+  }
+  if (route === 'POST /import') {
+    const { items } = await readJson(req);
+    if (!Array.isArray(items) || !items.length) throw new HttpError(400, 'Geen titels om te importeren');
+    const result = await commit(user, items.map((x) => ({ type: x?.type, id: Number(x?.id), score: x?.score ?? null })));
+    return json(res, 200, { ...result, state: await state(user) });
+  }
+  if (route === 'GET /sources') return json(res, 200, { justwatch: justWatchStatus(), cinemas: cinemaStatus() });
+  if (route === 'GET /chat') return json(res, 200, { enabled: chatEnabled, messages: transcript(user) });
+  if (route === 'POST /chat') {
+    if (!chatEnabled) throw new HttpError(503, 'Chatten kan pas met een sleutel voor een taalmodel in .env.local.');
+    const { text } = await readJson(req);
+    if (typeof text !== 'string' || !text.trim()) throw new HttpError(400, 'Typ eerst een bericht');
+    const cards = [];
+    const reply = await chat(user, text.trim().slice(0, 2000), { showCards: async (c) => { cards.push(...c); } }, { via: 'web' });
+    return json(res, 200, { reply, cards: cards.map(({ genres, votes, ...m }) => m) });
+  }
+  if (route === 'DELETE /chat') { db.clearChat(user.id); return json(res, 200, { messages: [] }); }
   if (route === 'POST /link-code') return json(res, 200, db.createLinkCode(user.id));
-  if (route === 'DELETE /link') { db.unlinkTelegram(user.id); return json(res, 200, await state(db.userByToken(user.token))); }
+  if (route === 'DELETE /link') { db.unlinkTelegram(user.id); return json(res, 200, await fresh(user)); }
   throw new HttpError(404, 'Niet gevonden');
 }
 
@@ -129,5 +190,12 @@ server.listen(PORT, () => {
   console.log(`🎬 Film-app draait op http://localhost:${PORT}`);
   if (!TMDB_KEY) console.warn('⚠️  Geen TMDb-key gevonden in .env.local – zoeken werkt niet.');
   if (!TG_TOKEN) console.warn('⚠️  Geen Telegram-token gevonden in .env.local – de bot werkt niet.');
+  else if (!LLM.enabled) console.warn('ℹ️  Geen sleutel voor een taalmodel in .env.local (bijv. GROQ_API_KEY) – de bot werkt met commando\'s en knoppen, zonder vrij chatten.');
+  else console.log(`💬 Chatten in Telegram via ${LLM.provider}, model ${LLM.model}`);
+  startScheduler();
+  // Bronnen voor "nieuw op je diensten" en "in de bioscoop" alvast ophalen, en elke drie uur verversen.
+  const warm = () => { refreshJustWatch(); cinemaProgramme().catch(() => {}); };
+  warm();
+  setInterval(warm, 3 * 36e5).unref();
 });
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(() => { db.db.close(); process.exit(0); }));

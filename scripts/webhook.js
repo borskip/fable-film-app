@@ -14,8 +14,13 @@ try {
     const url = `${base}/api/telegram/webhook`;
     await tg('setWebhook', { url, secret_token: TG_SECRET, allowed_updates: ['message', 'callback_query'] });
     await tg('setMyCommands', { commands: [
-      { command: 'tips', description: 'Kijktips op jouw smaak en diensten' },
-      { command: 'watchlist', description: 'Je watchlist bekijken en bijwerken' },
+      { command: 'vanavond', description: 'Drie titels voor nu, op jouw stemming' },
+      { command: 'tips', description: 'De beste matches op je eigen diensten' },
+      { command: 'tip', description: 'Eén tip, nu meteen' },
+      { command: 'watchlist', description: 'Wat je nog wilt zien' },
+      { command: 'archief', description: 'Wat je gezien hebt' },
+      { command: 'gezien', description: 'Iets als gezien archiveren: /gezien Titel' },
+      { command: 'meldingen', description: 'Tips uit mezelf aan of uit' },
       { command: 'koppel', description: 'Koppelen met de website: /koppel CODE' },
       { command: 'help', description: 'Uitleg' },
     ] });

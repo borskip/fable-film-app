@@ -1,16 +1,16 @@
 // Streamingdiensten in Nederland met hun TMDb-provider-id's (watch_region=NL).
 export const SERVICES = [
-  { key: 'netflix', name: 'Netflix', ids: [8, 175] },
-  { key: 'prime', name: 'Prime Video', ids: [119] },
-  { key: 'disney', name: 'Disney+', ids: [337] },
-  { key: 'hbo', name: 'HBO Max', ids: [1899, 1825] },
-  { key: 'npo', name: 'NPO', ids: [1986, 360] }, // NPO Plus + NPO Start
-  { key: 'videoland', name: 'Videoland', ids: [72] },
-  { key: 'skyshowtime', name: 'SkyShowtime', ids: [1773, 2801] },
-  { key: 'appletv', name: 'Apple TV+', ids: [350, 2243] },
-  { key: 'viaplay', name: 'Viaplay', ids: [76] },
-  { key: 'canal', name: 'Canal+', ids: [381] },
-  { key: 'nlziet', name: 'NLZIET', ids: [472] },
+  { key: 'netflix', name: 'Netflix', ids: [8, 175], jw: ['nfx', 'nfk'] },
+  { key: 'prime', name: 'Prime Video', ids: [119], jw: ['prv'] },
+  { key: 'disney', name: 'Disney+', ids: [337], jw: ['dnp'] },
+  { key: 'hbo', name: 'HBO Max', ids: [1899, 1825], jw: ['mxx'] },
+  { key: 'npo', name: 'NPO', ids: [1986, 360], jw: ['npo', 'npp'] }, // NPO Plus + NPO Start
+  { key: 'videoland', name: 'Videoland', ids: [72], jw: ['vil'] },
+  { key: 'skyshowtime', name: 'SkyShowtime', ids: [1773, 2801], jw: ['sst'] },
+  { key: 'appletv', name: 'Apple TV+', ids: [350, 2243], jw: ['atp'] },
+  { key: 'viaplay', name: 'Viaplay', ids: [76], jw: ['vip'] },
+  { key: 'canal', name: 'Canal+', ids: [381], jw: ['cpd'] },
+  { key: 'nlziet', name: 'NLZIET', ids: [472], jw: ['nlz'] },
 ];
 export const DEFAULT_SERVICES = ['netflix', 'prime', 'disney', 'hbo', 'npo'];
 const BY_KEY = new Map(SERVICES.map((s) => [s.key, s]));
