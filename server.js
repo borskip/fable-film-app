@@ -135,7 +135,7 @@ async function api(req, res, url) {
     const body = await readJson(req);
     const exclude = Array.isArray(body.exclude) ? body.exclude.filter((k) => /^(movie|tv):\d{1,10}$/.test(k)).slice(0, 60) : [];
     const maxRuntime = Number.isInteger(body.maxRuntime) && body.maxRuntime > 0 ? body.maxRuntime : null;
-    return json(res, 200, await tonight(user, { mood: String(body.mood || 'verras'), type: String(body.type || 'all'), maxRuntime, exclude }));
+    return json(res, 200, await tonight(user, { mood: Array.isArray(body.moods) ? body.moods.map(String).slice(0, 10) : String(body.mood || 'verras'), type: String(body.type || 'all'), maxRuntime, exclude }));
   }
   if (route === 'GET /calibrate') return json(res, 200, { results: await calibrate(user) });
   if (route === 'POST /import/preview') {

@@ -1,7 +1,7 @@
 import { TG_BASE, TG_TOKEN } from './config.js';
 import * as db from './db.js';
 import { search, details } from './tmdb.js';
-import { recommend, tonight, nextTip, digest, MOODS, FRESH_DAYS } from './recommend.js';
+import { recommend, tonight, nextTip, digest, MOODS, FRESH_DAYS, parseMoods, moodLabel } from './recommend.js';
 import { preview, commit } from './import.js';
 import { chat, chatEnabled, announce } from './chat.js';
 import { serviceName } from './services.js';
@@ -121,10 +121,23 @@ const rateView = (m) => ({
   text: `🗄 <b>${esc(label(m))}</b> staat in je archief. Wat vond je ervan?`,
   reply_markup: { inline_keyboard: [Object.entries(SCORES).sort((a, b) => b[0] - a[0]).map(([score, text]) => ({ text, callback_data: `s:${m.type}:${m.id}:${score}` }))] },
 });
-const moodView = () => ({
-  text: '🍿 <b>Vanavond</b>\nWaar heb je zin in?',
-  reply_markup: { inline_keyboard: Object.entries(MOODS).reduce((rows, [k, m], i) => { (i % 2 ? rows.at(-1) : rows[rows.push([]) - 1]).push({ text: m.label, callback_data: `m:${k}:1` }); return rows; }, []) },
-});
+/**
+ * Stemmingen aanvinken: elke knop draagt de keuze ná het tikken (v:licht,spannend), "Zoek" haalt de tips op (m:licht,spannend:1).
+ * Zo hoeft de bot niets te onthouden tussen de tikken door.
+ */
+const moodView = (chosen = []) => {
+  const rows = Object.entries(MOODS).reduce((r, [k, m], i) => {
+    const on = chosen.includes(k);
+    const next = on ? chosen.filter((x) => x !== k) : [...chosen, k];
+    (i % 2 ? r.at(-1) : r[r.push([]) - 1]).push({ text: `${on ? '✅ ' : ''}${m.label}`, callback_data: `v:${next.join(',') || '-'}` });
+    return r;
+  }, []);
+  rows.push([{ text: chosen.length ? `🔎 Zoek (${chosen.length})` : '🔎 Zoek: verras me', callback_data: `m:${chosen.join(',') || 'verras'}:1` }]);
+  return {
+    text: `🍿 <b>Vanavond</b>\nWaar heb je zin in? Vink er gerust meer aan (licht + spannend, of spannend + 🆕 gloednieuw) en tik op <b>Zoek</b>.${chosen.length ? `\n\nGekozen: ${esc(moodLabel(chosen))}` : ''}`,
+    reply_markup: { inline_keyboard: rows },
+  };
+};
 const NOTIFY_LABEL = { off: '🔕 Uit', weekly: '📅 Elke vrijdag', daily: '🌙 Elke avond' };
 const notifyView = (user) => {
   const mode = db.getNotify(db.userById(user.id));
@@ -153,15 +166,16 @@ async function plainSearch(chat, user, query, { seen = false } = {}) {
   return send(chat, `👁 Welke heb je gezien? Tik en hij gaat naar je archief.`, { reply_markup: { inline_keyboard: results.map((m) => [{ text: `${icon(m.type)} ${cut(label(m), 48)}`, callback_data: `a:${m.type}:${m.id}` }]) } });
 }
 async function sendTonight(chat, user, mood, page = 1) {
-  const { results } = await tonight(user, { mood, count: 3 * page });
+  const moods = parseMoods(mood);
+  const { results } = await tonight(user, { mood: moods, count: 3 * page });
   const picks = results.slice(3 * (page - 1));
-  const bios = MOODS[mood].cinema;
+  const bios = moods.includes('bios');
   if (!picks.length) return send(chat, page > 1 ? 'Meer heb ik hier niet voor. Probeer een andere stemming met /vanavond.'
-    : bios ? '🤔 Ik vind nu niets in de bioscoop dat bij je past. Probeer een stemming voor thuis.'
-    : `🤔 Daar vind ik nu niets voor dat de afgelopen ${FRESH_DAYS} dagen op je diensten kwam of op je watchlist staat. Probeer een andere stemming.`);
-  await send(chat, `🍿 <b>${esc(MOODS[mood].label)}</b> – ${page > 1 ? 'nog drie' : bios ? 'hier zou ik heen gaan' : 'dit zou ik vanavond kijken'}:`);
+    : bios ? '🤔 Ik vind nu niets in de bioscoop dat bij je past. Probeer minder of andere stemmingen.'
+    : `🤔 Daar vind ik nu niets voor dat de afgelopen ${FRESH_DAYS} dagen op je diensten kwam of op je watchlist staat. Probeer minder of andere stemmingen.`, { reply_markup: { inline_keyboard: [[{ text: '🎭 Andere stemming', callback_data: `v:${moods.join(',')}` }]] } });
+  await send(chat, `🍿 <b>${esc(moodLabel(moods))}</b> – ${page > 1 ? 'nog drie' : bios ? 'hier zou ik heen gaan' : 'dit zou ik vanavond kijken'}:`);
   for (const m of picks) await sendView(chat, cardView(user, m));
-  if (picks.length === 3 && page < 4) await send(chat, 'Niets voor nu?', { reply_markup: { inline_keyboard: [[{ text: '🔄 Andere drie', callback_data: `m:${mood}:${page + 1}` }, { text: '🎭 Andere stemming', callback_data: 'm:menu:1' }]] } });
+  if (picks.length === 3 && page < 4) await send(chat, 'Niets voor nu?', { reply_markup: { inline_keyboard: [[{ text: '🔄 Andere drie', callback_data: `m:${moods.join(',')}:${page + 1}` }, { text: '🎭 Andere stemming', callback_data: `v:${moods.join(',')}` }]] } });
 }
 /** Stuurt één tip die nog niet eerder is getipt. scheduled = uit zichzelf verstuurd door de planner. */
 export async function sendTip(user, { scheduled = false } = {}) {
@@ -280,9 +294,15 @@ async function onCallback(cb) {
   // Knoppen zonder titel
   if (action === 'm') { // vanavond: stemming gekozen (of "andere drie")
     if (a1 === 'menu') { await answer(); return sendView(chat, moodView()); }
-    if (!MOODS[a1]) return answer('Deze knop werkt niet meer.');
+    if (!String(a1).split(',').every((k) => MOODS[k])) return answer('Deze knop werkt niet meer.');
     await answer('Even kiezen…');
     return sendTonight(chat, user, a1, Math.min(Math.max(Number(a2) || 1, 1), 4));
+  }
+  if (action === 'v') { // stemming aan- of uitvinken in het menu
+    const chosen = a1 === '-' ? [] : String(a1).split(',').filter((k) => MOODS[k]);
+    await answer();
+    // Vanuit het menu zelf: dat bericht bijwerken; vanuit "andere stemming" onder tips: een nieuw menu.
+    return cb.message.text?.startsWith('🍿 Vanavond') ? edit(moodView(chosen)) : sendView(chat, moodView(chosen));
   }
   if (action === 'n') { await answer(); return sendTip({ ...user, telegram_chat_id: chat }); }
   if (action === 'f') { // wisselen tussen alle nieuwe tips en alleen nieuwe releases

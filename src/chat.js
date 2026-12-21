@@ -82,16 +82,17 @@ function toolsFor(user, hooks, touched) {
         on_own_services: mine.map(serviceName), on_other_services: servicesFor(f, SERVICES.map((s) => s.key)).filter((k) => !mine.includes(k)).map(serviceName), ...status(type, id) };
     }),
     tool('recommend', `Persoonlijke kijktips op basis van het smaakprofiel. kind "tips" (standaard): wat nieuw is op de eigen diensten (afgelopen ${FRESH_DAYS} dagen) én wat in de bioscoop draait. "new": alleen nieuw op de diensten. "cinema": alleen bioscoop (Pathé, Vue, LUX). "tonight": iets om vanavond thuis te kijken (nieuw op de diensten of van de watchlist), eventueel met stemming en maximale speelduur. "catalog": ouder werk op de eigen diensten, alleen als de gebruiker daar om vraagt. "must_see": hoog aangeschreven klassiekers, ook buiten de diensten, alleen op verzoek. Geef in exclude de titels mee die je al hebt voorgesteld als de gebruiker om andere vraagt.`,
-      obj({ kind: { type: 'string', enum: ['tips', 'new', 'cinema', 'tonight', 'catalog', 'must_see'] }, mood: { type: 'string', enum: Object.keys(MOODS), description: 'licht = luchtig/grappig, spannend = thriller/misdaad, meeslepend = drama/romantiek, episch = avontuur/sciencefiction/actie, slim = documentaire/aan het denken, verras = geen voorkeur, vers = alleen gloednieuwe releases, bios = naar de bioscoop' },
+      obj({ kind: { type: 'string', enum: ['tips', 'new', 'cinema', 'tonight', 'catalog', 'must_see'] }, moods: { type: 'array', items: { type: 'string', enum: Object.keys(MOODS) }, description: 'Een of meer stemmingen (genre-stemmingen tellen als "of", vers en bios als extra filter). licht = luchtig/grappig, spannend = thriller/misdaad, meeslepend = drama/romantiek, episch = avontuur/sciencefiction/actie, slim = documentaire/aan het denken, verras = geen voorkeur, vers = alleen gloednieuwe releases, bios = naar de bioscoop' },
         type: { type: 'string', enum: ['movie', 'tv', 'all'] }, recent_only: { type: 'boolean', description: 'Alleen titels die zelf ook nieuw zijn (afgelopen jaar uitgebracht of uitgezonden), geen oude films of series die net op een dienst kwamen. Gebruik dit als de gebruiker "echt nieuw", "recent" of "van dit jaar" wil.' }, max_runtime_minutes: { type: 'integer', description: 'Alleen voor films' }, count: { type: 'integer' },
-        exclude: { type: 'array', items: { type: 'string', description: 'type:id, bijvoorbeeld movie:603' } } }), async ({ kind = 'tips', mood, type = 'all', max_runtime_minutes, count, exclude, recent_only }) => {
+        exclude: { type: 'array', items: { type: 'string', description: 'type:id, bijvoorbeeld movie:603' } } }), async ({ kind = 'tips', moods, mood, type = 'all', max_runtime_minutes, count, exclude, recent_only }) => {
         const recent = recent_only === true || recent_only === 'true';
         const n = Math.min(Math.max(Number(count) || 5, 1), 10);
         exclude = Array.isArray(exclude) ? exclude.map(String) : [];
         max_runtime_minutes = Number(max_runtime_minutes) || null;
-        if (!(mood in MOODS)) mood = undefined;
-        if (kind === 'tonight' || (kind === 'cinema' && mood === 'bios') || ((kind === 'tips' || kind === 'new') && (mood || max_runtime_minutes))) {
-          return { results: (await tonight(user, { mood: kind === 'cinema' ? 'bios' : mood, type, maxRuntime: max_runtime_minutes || null, exclude, count: n, recent })).results.map(tip) };
+        const chosen = [...(Array.isArray(moods) ? moods : []), ...(mood ? [mood] : [])].map(String).filter((k) => k in MOODS);
+        mood = chosen.length ? chosen : undefined;
+        if (kind === 'tonight' || (kind === 'cinema' && mood) || ((kind === 'tips' || kind === 'new') && (mood || max_runtime_minutes))) {
+          return { results: (await tonight(user, { mood: kind === 'cinema' ? [...new Set([...(mood || []), 'bios'])] : mood, type, maxRuntime: max_runtime_minutes || null, exclude, count: n, recent })).results.map(tip) };
         }
         const skip = new Set(exclude);
         const results = (await recommend(user, { type, limit: n + exclude.length, kind: { tips: 'all', best: 'all' }[kind] || kind, recent })).results.filter((m) => !skip.has(`${m.type}:${m.id}`)).slice(0, n).map(tip);

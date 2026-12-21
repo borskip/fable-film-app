@@ -398,7 +398,9 @@ try {
     assert.ok(buttons(tips).some((b) => /^t:/.test(b.callback_data)) && buttons(tips).some((b) => /^a:/.test(b.callback_data)));
 
     await say('/vanavond');
-    assert.ok(buttons(last('sendMessage')).some((b) => b.callback_data === 'm:spannend:1'));
+    const menu = buttons(last('sendMessage'));
+    assert.ok(menu.some((b) => b.callback_data === 'v:spannend'), 'stemming aanvinken');
+    assert.ok(menu.some((b) => b.callback_data === 'm:verras:1'), 'zoek zonder keuze');
     await press({ id: 800, reply_markup: last('sendMessage').reply_markup }, 'm:episch:1'); show('vanavond: episch');
     const cards = all('sendMessage').filter((m) => buttons(m).some((b) => /^h:/.test(b.callback_data)));
     assert.ok(cards.length >= 1 && cards.length <= 3);

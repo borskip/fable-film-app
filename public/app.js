@@ -7,7 +7,7 @@ const state = {
   results: [], error: null, code: null,
   tab: 'foryou', mode: 'feed', rtype: 'all', recent: false,
   feed: null, feedError: null, feedStale: false, profile: { count: 0, genres: [], people: [], themes: [] },
-  tonight: { mood: null, type: 'all', len: 0, picks: null, loading: false, shown: [], error: null },
+  tonight: { moods: [], type: 'all', len: 0, picks: null, loading: false, shown: [], error: null },
   cal: null,                                   // wachtrij met bekende titels om te beoordelen
   afilter: 'all', aquery: '', alimit: 60,
   imp: { step: 'paste', text: '', fallback: 2, items: [], busy: false },
@@ -92,12 +92,13 @@ const chip = (on, attrs, label) => `<button class="chip ${on ? 'on' : ''}" ${att
 
 function renderTonight() {
   const t = state.tonight;
-  $('#moods').innerHTML = state.moods.map((m) => `<button class="chip mood ${t.mood === m.key ? 'on' : ''}" data-mood="${m.key}" aria-pressed="${t.mood === m.key}">${esc(m.label)}</button>`).join('');
+  $('#moods').innerHTML = state.moods.map((m) => { const on = t.moods.includes(m.key); return `<button class="chip mood ${on ? 'on' : ''}" data-mood="${m.key}" aria-pressed="${on}">${on ? '✓ ' : ''}${esc(m.label)}</button>`; }).join('')
+    + (t.moods.length > 1 ? '<button class="text" data-clear-moods>wis</button>' : '');
   $('#picks').innerHTML = t.loading ? '<div class="skeleton wide"></div>'.repeat(3)
     : t.error ? empty('⚠️', esc(t.error))
     : !t.picks ? ''
     : t.picks.length ? `${t.picks.map(pickCard).join('')}<button class="ghost small again" data-again>🔄 Andere drie</button>`
-    : empty('🤔', t.shown.length ? 'Meer heb ik hiervoor niet. Kies een andere stemming.' : t.mood === 'bios' ? 'Ik vind nu niets in de bioscoop dat bij je past.' : 'Hier vind ik niets voor dat deze maand nieuw is op je diensten of op je watchlist staat. Probeer een andere stemming of een langere speelduur.');
+    : empty('🤔', t.shown.length ? 'Meer heb ik hiervoor niet. Kies een andere combinatie.' : t.moods.includes('bios') ? 'Ik vind nu niets in de bioscoop dat hierbij past.' : 'Hier vind ik niets voor dat deze maand nieuw is op je diensten of op je watchlist staat. Probeer minder of andere stemmingen, of een langere speelduur.');
 }
 function renderForYou() {
   $('#services').innerHTML = state.allServices.map((s) => chip(state.services.includes(s.key), `data-service="${s.key}"`, s.name)).join('');
@@ -280,15 +281,15 @@ async function loadCal() {
   try { state.cal = (await api('GET', '/calibrate')).results; } catch (err) { state.cal = []; toast(err.message, true); }
   render();
 }
-let pickSeq = 0;
+let pickSeq = 0, moodTimer;
 async function loadPicks(more = false) {
   const t = state.tonight, seq = ++pickSeq;
-  if (!t.mood) return;
+  if (!t.moods.length) { t.picks = null; return renderTonight(); }
   if (!more) t.shown = [];
   t.loading = true; t.error = null;
   renderTonight();
   try {
-    const data = await api('POST', '/tonight', { mood: t.mood, type: t.type, maxRuntime: t.len || null, exclude: t.shown });
+    const data = await api('POST', '/tonight', { moods: t.moods, type: t.type, maxRuntime: t.len || null, exclude: t.shown });
     if (seq !== pickSeq) return;
     t.picks = data.results; t.shown.push(...data.results.map(key));
   } catch (err) {
@@ -380,14 +381,15 @@ $('#services').addEventListener('click', async (e) => {
   const k = e.target.dataset.service;
   if (!k) return;
   const services = state.services.includes(k) ? state.services.filter((s) => s !== k) : [...state.services, k];
-  try { apply(await api('PUT', '/services', { services })); if (state.mode === 'feed') loadFeed(); if (state.tonight.mood) loadPicks(); } catch (err) { toast(err.message, true); }
+  try { apply(await api('PUT', '/services', { services })); if (state.mode === 'feed') loadFeed(); if (state.tonight.moods.length) loadPicks(); } catch (err) { toast(err.message, true); }
 });
 $('#tonight').addEventListener('click', (e) => {
   const t = state.tonight, b = e.target.closest('button');
   if (!b || b.closest('.card')) return;
-  if (b.dataset.mood) { t.mood = b.dataset.mood; return loadPicks(); }
-  if (b.dataset.ttype) { t.type = b.dataset.ttype; pressed('#ttype', 'ttype', t.type); return t.mood ? loadPicks() : null; }
-  if (b.dataset.len != null) { t.len = +b.dataset.len; pressed('#tlen', 'len', b.dataset.len); return t.mood ? loadPicks() : null; }
+  if (b.dataset.mood) { const k = b.dataset.mood; t.moods = t.moods.includes(k) ? t.moods.filter((x) => x !== k) : [...t.moods, k]; clearTimeout(moodTimer); renderTonight(); moodTimer = setTimeout(loadPicks, 350); return; }
+  if (b.dataset.clearMoods != null) { t.moods = []; return loadPicks(); }
+  if (b.dataset.ttype) { t.type = b.dataset.ttype; pressed('#ttype', 'ttype', t.type); return t.moods.length ? loadPicks() : null; }
+  if (b.dataset.len != null) { t.len = +b.dataset.len; pressed('#tlen', 'len', b.dataset.len); return t.moods.length ? loadPicks() : null; }
   if (b.dataset.again != null) return loadPicks(true);
 });
 $('#afilters').addEventListener('click', (e) => {
