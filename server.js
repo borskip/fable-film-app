@@ -5,7 +5,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { PORT, TG_SECRET, TG_TOKEN, TMDB_KEY, LLM } from './src/config.js';
 import * as db from './src/db.js';
 import { search, trending, details } from './src/tmdb.js';
-import { handleUpdate, botUsername } from './src/bot.js';
+import { handleUpdate, botUsername, setCommands } from './src/bot.js';
 import { feed, tonight, calibrate, MOODS } from './src/recommend.js';
 import { preview, commit } from './src/import.js';
 import { chat, chatEnabled, transcript } from './src/chat.js';
@@ -193,6 +193,7 @@ server.listen(PORT, () => {
   else if (!LLM.enabled) console.warn('ℹ️  Geen sleutel voor een taalmodel in .env.local (bijv. GROQ_API_KEY) – de bot werkt met commando\'s en knoppen, zonder vrij chatten.');
   else console.log(`💬 Chatten in Telegram via ${LLM.provider}, model ${LLM.model}`);
   startScheduler();
+  if (TG_TOKEN && !process.env.TELEGRAM_API_BASE) setCommands().catch((err) => console.error('commandomenu instellen mislukt:', err.message));
   // Bronnen voor "nieuw op je diensten" en "in de bioscoop" alvast ophalen, en elke drie uur verversen.
   const warm = () => { refreshJustWatch(); cinemaProgramme().catch(() => {}); };
   warm();

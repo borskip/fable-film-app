@@ -153,7 +153,17 @@ function contextLine(user, via = 'telegram') {
 export const chatEnabled = LLM.enabled;
 
 class LlmError extends Error { constructor(status, message) { super(message); this.status = status; } }
+/** Bij drukte (429) of een storing (5xx) twee keer opnieuw proberen, met een korte pauze; daarna geeft complete de fout door. */
 async function complete(messages, tools) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await completeOnce(messages, tools); } catch (err) {
+      const retry = (err.status === 429 || err.status >= 500 || err.name === 'TimeoutError') && attempt < 2;
+      if (!retry) throw err;
+      await new Promise((r) => setTimeout(r, (attempt + 1) * (Number(process.env.LLM_RETRY_MS) || 2500)));
+    }
+  }
+}
+async function completeOnce(messages, tools) {
   const res = await fetch(`${LLM.baseUrl}/chat/completions`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${LLM.apiKey}` },

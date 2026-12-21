@@ -22,9 +22,10 @@ const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const icon = (type) => (type === 'tv' ? '📺' : '🎬');
 const timeOf = (iso) => new Date(iso).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Amsterdam' });
 const label = (m) => `${m.title}${m.year ? ` (${m.year})` : ''}`;
+// Met link_preview_options (poster boven een kaart) geen disable_web_page_preview meesturen: die twee bijten elkaar.
 const send = (chatId, text, extra = {}) =>
-  tg('sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', disable_web_page_preview: true, ...extra });
-const sendView = (chatId, v) => send(chatId, v.text, { reply_markup: v.reply_markup });
+  tg('sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', ...(extra.link_preview_options ? {} : { disable_web_page_preview: true }), ...extra });
+const sendView = (chatId, v) => send(chatId, v.text, { reply_markup: v.reply_markup, ...(v.link_preview_options ? { link_preview_options: v.link_preview_options } : {}) });
 /** Tekst van het taalmodel: zonder opmaak versturen (dan kan een los <-teken nooit misgaan), in stukken van hooguit 4000 tekens. */
 async function sendPlain(chatId, text) {
   for (let rest = text; rest; ) {
@@ -100,7 +101,10 @@ function cardView(user, m, extraRow) {
   const k = `${m.type}:${m.id}`;
   const rows = [[{ text: `${db.inWatchlist(user.id, m.type, m.id) ? '✅' : '➕'} Watchlist`, callback_data: `t:${k}` }, { text: '👁 Gezien', callback_data: `a:${k}` }, { text: '✕ Niet voor mij', callback_data: `h:${k}` }]];
   if (extraRow) rows.push(extraRow);
-  return { text, reply_markup: { inline_keyboard: rows } };
+  rows.push([{ text: 'ℹ️ Meer info en trailer', url: `https://www.themoviedb.org/${m.type}/${m.id}` }]);
+  // De poster als voorvertoning boven de kaart: blijft een gewoon tekstbericht, dus knoppen en bewerken werken als altijd.
+  const poster = m.poster && (/^https?:/.test(m.poster) ? m.poster : `https://image.tmdb.org/t/p/w500${m.poster}`);
+  return { text, reply_markup: { inline_keyboard: rows }, ...(poster ? { link_preview_options: { url: poster, show_above_text: true } } : {}) };
 }
 const TIP_TITLE = { all: '✨ <b>Nieuw voor jou</b> – op je diensten en in de bios', new: `📺 <b>Nieuw op je diensten</b> – afgelopen ${FRESH_DAYS} dagen`, cinema: '🎟 <b>In de bioscoop</b> – Pathé, Vue en LUX' };
 const TIP_EMPTY = { all: 'nu niets nieuws op je diensten of in de bios', new: `de afgelopen ${FRESH_DAYS} dagen niets op je diensten gezien`, cinema: 'nu niets in de bioscoop gevonden' };
@@ -189,7 +193,7 @@ export async function sendTip(user, { scheduled = false } = {}) {
   }
   db.markTipped(user.id, m);
   const view = cardView(user, m, [{ text: '🎲 Andere tip', callback_data: 'n:x' }]);
-  await send(chat, `💡 <b>Tip</b>\n\n${view.text}`, { reply_markup: view.reply_markup });
+  await sendView(chat, { ...view, text: `💡 <b>Tip</b>\n\n${view.text}` });
   return true;
 }
 /**
@@ -379,6 +383,22 @@ export async function handleUpdate(update) {
     });
   }
 }
+
+/** Het commandomenu achter de /-knop in Telegram. */
+export const COMMANDS = [
+  ['vanavond', 'Wat kijk ik vanavond? Kies je stemming'],
+  ['tips', 'Nieuw op je diensten en in de bios, op jouw smaak'],
+  ['tip', 'Eén tip, nu meteen'],
+  ['bios', 'Wat er draait bij Pathé, Vue en LUX'],
+  ['nieuw', 'Wat de afgelopen maand op je diensten kwam'],
+  ['watchlist', 'Wat je nog wilt zien'],
+  ['archief', 'Wat je gezien hebt'],
+  ['gezien', 'Iets als gezien archiveren'],
+  ['zoek', 'Een titel opzoeken'],
+  ['meldingen', 'Hoe vaak ik uit mezelf tips stuur'],
+  ['help', 'Wat kan ik allemaal?'],
+];
+export const setCommands = () => tg('setMyCommands', { commands: COMMANDS.map(([command, description]) => ({ command, description })) });
 
 let botName, botNameAt = 0; // gebruikersnaam voor de deeplink op de website (mislukt? dan pas na een minuut opnieuw)
 export async function botUsername() {

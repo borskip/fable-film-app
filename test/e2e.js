@@ -104,7 +104,7 @@ await new Promise((r) => mock.listen(0, r));
 const mockUrl = `http://localhost:${mock.address().port}`;
 
 // --- echte server starten ---
-const env = { ...process.env, PORT, DATABASE_PATH: DB, TELEGRAM_API_BASE: mockUrl, TELEGRAM_BOT_TOKEN: '123:e2e', TELEGRAM_WEBHOOK_SECRET: SECRET,
+const env = { ...process.env, PORT, DATABASE_PATH: DB, TELEGRAM_API_BASE: mockUrl, LLM_RETRY_MS: '10', TELEGRAM_BOT_TOKEN: '123:e2e', TELEGRAM_WEBHOOK_SECRET: SECRET,
   TMDB_API_BASE: `${mockUrl}/3`, TMDB_API_KEY: 'e2e', LLM_API_KEY: 'sk-e2e', LLM_BASE_URL: `${mockUrl}/llm/v1/`, LLM_MODEL: 'e2e-model', GROQ_API_KEY: '', GEMINI_API_KEY: '', OPENROUTER_API_KEY: '',
   JUSTWATCH_API: `${mockUrl}/justwatch/graphql`, JUSTWATCH_GAP_MS: '0', PATHE_BASE: `${mockUrl}/pathe`, VUE_BASE: `${mockUrl}/vue`, LUX_BASE: `${mockUrl}/lux`, VUE_TOKEN_WAIT_MS: '0' };
 const server = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server.js'], { env, stdio: ['ignore', 'inherit', 'inherit'] });
@@ -510,9 +510,12 @@ try {
     assert.equal((await getState()).archive.length, before, 'er is niets opgeslagen');
 
     await say('/reset');
-    aiHits.length = 0; aiScript = [{ error: 429 }];
+    aiHits.length = 0; aiScript = [{ error: 503 }, aiText('Daar ben ik weer.')];
     await say('hallo');
     assert.equal(aiHits[0].messages.length, 2, '/reset wist het gesprek');
+    assert.equal(last('sendMessage').text, 'Daar ben ik weer.', 'na een storing probeert de bot het opnieuw');
+    aiScript = [{ error: 429 }, { error: 429 }, { error: 429 }];
+    await say('hallo');
     assert.match(last('sendMessage').text, /gratis limiet .* bereikt.*\/vanavond en \/tips/s);
     aiScript = [{ error: 401 }];
     await say('hallo');
