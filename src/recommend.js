@@ -3,7 +3,8 @@
 // 2. Kandidaten van TMDb: "lijkt op" wat je goed vond, populair in je genres/thema's, werk van je makers, nieuw, klassiekers, iets anders.
 // 3. Score per kandidaat, daarna verdeeld over rijen (feed), een vanavond-keuze of één losse tip.
 import * as db from './db.js';
-import { full, discover, genreNames, normalize, runtimeOf, peopleOf } from './tmdb.js';
+import { full, discover, collection, genreNames, normalize, runtimeOf, peopleOf } from './tmdb.js';
+import { key, clamp, confidence, aggregateRec, recScale, popularityPenalty, tasteThreshold, sequelCheck, pick } from './rank.js';
 import { SERVICES, providerIds, servicesFor } from './services.js';
 import { newOnServices, justWatchStatus } from './justwatch.js';
 import { cinemaProgramme, cinemaStatus } from './cinema.js';
@@ -24,8 +25,6 @@ const tvGenre = (g) => (SHARED.has(g) ? g : MOVIE2TV[g]);
 const SIGNAL = { 2: 2, 1: 1, [-1]: -1.5 };
 const SEEN_ONLY = 0.4, HIDDEN = -0.6;                    // gezien zonder oordeel / "niet voor mij"
 const PRIOR = { g: 3, k: 2.5, p: 1.5, d: 5, l: 5 };      // hoeveel voorbeelden nodig zijn voor een voorkeur zwaar telt
-const key = (m) => `${m.type}:${m.id}`;
-const clamp = (x, lo = -1, hi = 1) => Math.max(lo, Math.min(hi, x));
 const keywordsOf = (f) => f?.keywords?.keywords || f?.keywords?.results || [];
 const decadeOf = (year) => (year ? Math.floor(Number(year) / 10) * 10 : null);
 const dayNumber = () => Math.floor(Date.now() / 864e5);
@@ -80,8 +79,15 @@ async function buildProfile(user) {
   const loved = liked.filter((x) => x.r.score === 2), nice = liked.filter((x) => x.r.score === 1);
   // Uitgangspunten voor "lijkt op": je recentste favorieten plus een roulerende greep uit de rest.
   const seeds = [...loved.slice(0, 10), ...rotate(loved.slice(10), 1).slice(0, 12), ...nice.slice(0, 4), ...rotate(nice.slice(4), 2).slice(0, 6)];
+  // Weinig oordelen maar wel veel gezien (bv. een geïmporteerde lijst)? Dan dient ook "gezien" als zwak uitgangspunt.
+  if (seeds.length < 12) {
+    const seenOnly = signals.map((r, i) => ({ r, f: fulls[i] })).filter((x) => x.f && x.r.score == null && x.r.w > 0);
+    seeds.push(...rotate(seenOnly, 4).slice(0, 12 - seeds.length));
+  }
   const antiSeeds = signals.map((r, i) => ({ r, f: fulls[i] })).filter((x) => x.f && x.r.score === -1).slice(0, 10);
-  return { count: rated.length, seen: archive.length, feat, aff, top, seeds, antiSeeds };
+  const conf = confidence(rated.length, archive.length - rated.length);
+  const seenMovies = new Map(archive.filter((r) => r.type === 'movie').map((r) => [r.id, r.score ?? null]));
+  return { count: rated.length, seen: archive.length, conf, feat, aff, top, seeds, antiSeeds, seenMovies };
 }
 
 // --- 2. kandidaten + 3. score ---
@@ -98,15 +104,15 @@ async function buildPool(user) {
   const cands = new Map();
   const add = (m, { rec = 0, seed = null, tag = null, person = null, extra = null, force = false } = {}) => {
     if (!m.id || (exclude.has(key(m)) && !force)) return;
-    const c = cands.get(key(m)) || cands.set(key(m), { m, rec: 0, seed: null, seedW: 0, tags: new Set(), person: null }).get(key(m));
+    const c = cands.get(key(m)) || cands.set(key(m), { m, rec: 0, contribs: [], seed: null, seedW: 0, tags: new Set(), person: null }).get(key(m));
     if (extra) Object.assign(c, extra);
-    c.rec += rec;
+    if (rec) c.contribs.push(rec);
     if (seed && rec > c.seedW) { c.seed = seed; c.seedW = rec; }
     if (tag) c.tags.add(tag);
     if (person && !c.person) c.person = person;
   };
   // a. "Lijkt op"-titels van wat je goed (of juist slecht) vond.
-  for (const { r, f } of p.seeds) (f.recommendations?.results || []).forEach((x, idx) => add(normalize(x, r.type), { rec: r.score * (1 - idx / 30), seed: r, tag: 'similar' }));
+  for (const { r, f } of p.seeds) (f.recommendations?.results || []).forEach((x, idx) => add(normalize(x, r.type), { rec: (r.score ?? SEEN_ONLY) * (1 - idx / 30), seed: r, tag: 'similar' }));
   for (const { r, f } of p.antiSeeds) (f.recommendations?.results || []).forEach((x, idx) => add(normalize(x, r.type), { rec: -0.6 * (1 - idx / 30) }));
   // b. Gerichte zoektochten via TMDb discover.
   const onServices = ids.length ? { watch_region: 'NL', with_watch_providers: ids.join('|'), with_watch_monetization_types: 'flatrate|free|ads' } : {};
@@ -149,17 +155,20 @@ async function buildPool(user) {
   for (const x of cinemaList || []) {
     add({ type: 'movie', id: x.id, title: x.title, year: x.year, genres: [], votes: null, overview: '' }, { tag: 'cinema', extra: { cinema: x.cinemas, soon: x.soon || false } });
   }
-  for (const m of watchlist) { const c = cands.get(key(m)); if (c) c.tags.add('watchlist'); else cands.set(key(m), { m: { ...m, genres: [], votes: null, overview: '' }, rec: 0, seed: null, seedW: 0, tags: new Set(['watchlist']), person: null }); }
+  for (const m of watchlist) { const c = cands.get(key(m)); if (c) c.tags.add('watchlist'); else cands.set(key(m), { m: { ...m, genres: [], votes: null, overview: '' }, rec: 0, seed: null, seedW: 0, tags: new Set(['watchlist']), person: null, contribs: [] }); }
 
   // Voorselectie op lijstgegevens; alleen voor de kanshebbers halen we details op (diensten, thema's, makers, speelduur).
-  const maxRec = Math.max(1e-9, ...[...cands.values()].map((c) => c.rec));
+  // "Lijkt op": meerdere seeds tellen met afnemende meerwaarde; schaal op het 90e percentiel i.p.v. de uitschieter.
+  for (const c of cands.values()) c.rec = aggregateRec(c.contribs);
+  const maxRec = recScale([...cands.values()].map((c) => c.rec));
+  const popPen = (m) => popularityPenalty(m.votes, p.conf);
   const genreScore = (genres) => { const gs = canon(genres); return gs.length ? gs.reduce((s, g) => s + p.aff(`g:${g}`), 0) / gs.length : 0; };
   // Een 8,8 met 60 stemmen zegt minder dan een 8,1 met 9000: trek het cijfer naar het gemiddelde zolang er weinig stemmen zijn.
   const solid = (m) => (m.rating ? (m.votes == null ? m.rating : (m.votes * m.rating + 200 * 6.7) / (m.votes + 200)) : null);
   const quality = (m) => { const r = solid(m); return r == null ? -0.5 : clamp((r - 7) / 1.2, -1.5, 1); };
   const readable = (m) => { const letters = m.title.match(/\p{L}/gu) || []; return letters.length === 0 || letters.filter((ch) => /[A-Za-zÀ-ÿ]/.test(ch)).length / letters.length > 0.6; }; // niet-vertaalde titels in een ander schrift overslaan
   const all = [...cands.values()].filter((c) => c.tags.has('watchlist') || c.tags.has('fresh') || c.tags.has('cinema') || ((c.m.votes == null || c.m.votes >= 60) && (solid(c.m) ?? 0) >= 6.3 && readable(c.m)));
-  for (const c of all) c.pre = 1.3 * clamp(c.rec / maxRec) + genreScore(c.m.genres) + 0.8 * quality(c.m) + 0.25 * p.aff(`d:${decadeOf(c.m.year)}`);
+  for (const c of all) c.pre = 1.3 * clamp(c.rec / maxRec) + genreScore(c.m.genres) + 0.8 * quality(c.m) + 0.25 * p.aff(`d:${decadeOf(c.m.year)}`) - popPen(c.m);
   all.sort((a, b) => b.pre - a.pre);
   const chosen = new Set(all.slice(0, 110));
   for (const tag of ['new', 'classic', 'wild', 'person', 'theme', 'watchlist']) all.filter((c) => c.tags.has(tag)).slice(0, tag === 'watchlist' ? 40 : 16).forEach((c) => chosen.add(c));
@@ -169,6 +178,9 @@ async function buildPool(user) {
   const picked = [...chosen];
   const fulls = await mapPool(picked, 8, (c) => full(c.m.type, c.m.id));
   const allKeys = SERVICES.map((s) => s.key);
+  // Filmreeksen: delen ophalen (gecachet) om vervolgen op de juiste plek te zetten.
+  const collIds = [...new Set(fulls.map((f) => f?.belongs_to_collection?.id).filter(Boolean))];
+  const collParts = new Map((await mapPool(collIds, 6, (id) => collection(id))).map((x, i) => [collIds[i], x?.parts || []]));
   // Trefwoorden als "based on novel" hangen aan bijna alles en zeggen niets over smaak: hoe vaker in de pool, hoe lichter ze wegen.
   const df = new Map();
   for (const f of fulls) for (const k of keywordsOf(f)) df.set(k.id, (df.get(k.id) || 0) + 1);
@@ -187,15 +199,17 @@ async function buildPool(user) {
     const season = c.season && seasonAired && seasonAired >= isoDaysAgo(RECENT_DAYS) ? c.season : null;
     if (c.seenBefore && !season) return; // al gezien en niets echt nieuws aan
     const released = m.type === 'movie' ? f.release_date || null : seasonAired && season ? seasonAired : f.last_episode_to_air?.air_date || f.first_air_date || null;
+    const coll = m.type === 'movie' ? f.belongs_to_collection?.id || null : null;
+    const sequel = coll ? sequelCheck(m.id, collParts.get(coll), p.seenMovies) : { adjust: 0, reason: null };
     const seasonReason = season && c.seenBefore ? `Nieuw seizoen van een serie die je ${c.seenBefore.score === 2 ? 'geweldig' : 'leuk'} vond` : null;
     const score = (seasonReason ? 1.2 * (c.seenBefore.score / 2) : 0) + 1.3 * clamp(c.rec / maxRec) + gScore + 0.8 * quality(m) + 0.9 * kScore + 0.8 * pScore
-      + 0.25 * p.aff(`d:${decadeOf(m.year)}`) + 0.2 * p.aff(`l:${f.original_language}`);
+      + 0.25 * p.aff(`d:${decadeOf(m.year)}`) + 0.2 * p.aff(`l:${f.original_language}`) - popPen(m) + sequel.adjust;
     // JustWatch weet het eerder dan TMDb: staat iets volgens JustWatch net op je dienst, dan telt dat.
     const services = [...new Set([...servicesFor(f, selected), ...(c.freshOn || []).filter((k) => selected.includes(k))])];
     const likedGenres = canon(m.genres).filter((g) => p.aff(`g:${g}`) > 0.15).sort((a, b) => p.aff(`g:${b}`) - p.aff(`g:${a}`)).slice(0, 2).map((g) => names[g]).filter(Boolean);
     const maker = people.find((x) => x.role === 'maker'), actor = people.find((x) => x.role === 'cast');
     const peopleReason = maker ? `Van ${maker.name}, van wie je meer goed vond` : actor ? `Met ${actor.name}, die je vaker goed vond` : null;
-    const reason = seasonReason ?? (c.seed && c.rec > 0 && c.seedW / maxRec > 0.25 ? `Omdat je ${c.seed.title} ${c.seed.score === 2 ? 'geweldig' : 'leuk'} vond`
+    const reason = seasonReason ?? sequel.reason ?? (c.seed && c.rec > 0 && c.seedW / maxRec > 0.25 ? (c.seed.score == null ? `Omdat je ${c.seed.title} zag` : `Omdat je ${c.seed.title} ${c.seed.score === 2 ? 'geweldig' : 'leuk'} vond`)
       : maker || (actor && pScore > 0.25) ? peopleReason
       : likedGenres.length ? `Past bij je smaak: ${likedGenres.join(', ')}`
       : c.tags.has('new') ? 'Nieuw en goed ontvangen'
@@ -204,13 +218,13 @@ async function buildPool(user) {
       type: m.type, id: m.id, title: m.title, year: m.year, poster: m.poster, rating: m.rating, votes: m.votes, overview: m.overview,
       genres: canon(m.genres), genreNames: m.genres.map((g) => names[g]).filter(Boolean).slice(0, 3), runtime: runtimeOf(f),
       services, elsewhere: !services.length && servicesFor(f, allKeys).length > 0, available: !selected.length || services.length > 0,
-      reason, peopleReason, score, gScore, pScore, tags: c.tags, seed: c.seed && c.rec > 0 ? c.seed : null, onList: onList.has(key(m)),
+      reason, peopleReason, score, collection: coll, gScore, pScore, tags: c.tags, seed: c.seed && c.rec > 0 ? c.seed : null, onList: onList.has(key(m)),
       addedAt: c.addedAt || null, season, released, recent: !!released && released >= isoDaysAgo(RECENT_DAYS), followUp: !!seasonReason, cinema: c.cinema || null, soon: c.soon || false,
     });
   });
   items.sort((a, b) => b.score - a.score);
   const profile = {
-    count: p.count, seen: p.seen,
+    count: p.count, seen: p.seen, conf: p.conf,
     genres: p.top('g', { limit: 5 }).map((g) => names[g.id]).filter(Boolean),
     avoid: [...p.feat].filter(([k, f]) => k[0] === 'g' && f.n >= 2 && p.aff(k) < -0.12).map(([k]) => names[k.slice(2)]).filter(Boolean).slice(0, 3),
     people: p.top('p', { min: 0.22, minN: 2, limit: 5 }).map((x) => x.name),
@@ -234,23 +248,7 @@ function pool(user) {
   return promise;
 }
 
-const card = ({ score, gScore, pScore, tags, seed, genres, votes, peopleReason, followUp, ...m }) => m;
-/** Kiest de beste `n` uit een gesorteerde lijst, maar niet te veel van hetzelfde genre of dezelfde aanleiding. */
-function pick(list, n, used, { perGenre = Math.ceil(n / 2), perSeed = 3 } = {}) {
-  const out = [], genreCount = new Map(), seedCount = new Map();
-  for (const c of list) {
-    if (out.length >= n) break;
-    if (used?.has(key(c))) continue;
-    const g = c.genres[0], s = c.seed && key(c.seed);
-    if (g != null && (genreCount.get(g) || 0) >= perGenre) continue;
-    if (s && (seedCount.get(s) || 0) >= perSeed) continue;
-    genreCount.set(g, (genreCount.get(g) || 0) + 1);
-    if (s) seedCount.set(s, (seedCount.get(s) || 0) + 1);
-    out.push(c);
-  }
-  out.forEach((c) => used?.add(key(c)));
-  return out;
-}
+const card = ({ score, gScore, pScore, tags, seed, genres, votes, peopleReason, followUp, collection, ...m }) => m;
 const byType = (items, type) => (type === 'movie' || type === 'tv' ? items.filter((c) => c.type === type) : items);
 
 const fmtDay = (iso) => new Date(iso).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short', timeZone: 'Europe/Amsterdam' });
@@ -282,12 +280,11 @@ function whenLine(c) {
 }
 const withWhen = (c) => ({ ...card(c), when: whenLine(c) });
 /**
- * Past een titel bij je smaak? Met weinig beoordelingen is er nog geen profiel: dan telt vooral kwaliteit.
+ * Past een titel bij je smaak? De lat gaat geleidelijk omhoog naarmate we je smaak beter kennen; met weinig oordelen telt vooral kwaliteit.
  * Tips gaan alleen over wat hierdoor komt, zodat je niet alles krijgt wat er nieuw is.
  */
 const fitsTaste = (profile, strict = false) => (c) => c.followUp ? true
-  : profile.count < 5 ? c.score >= -0.2
-  : c.score >= (strict ? 0.9 : 0.35) && c.gScore >= -0.1;
+  : c.score >= tasteThreshold(profile.conf ?? 0, strict) && ((profile.conf ?? 0) < 0.25 || c.gScore >= -0.1);
 const isFresh = (c) => c.tags.has('fresh') && c.available;
 const isCinema = (c) => !!c.cinema;
 /** Draait de komende week (voorstellingen met tijd, of dagen waarop hij draait). */
@@ -347,13 +344,32 @@ export const MOODS = {
   vers: { label: '🆕 Gloednieuw', fit: null, avoid: [], recentOnly: true },
   bios: { label: '🎟 Naar de bios', fit: null, avoid: [], cinema: true },
 };
+/** Stemmingen uit tekst ("spannend,vers") of een lijst; onbekende vallen weg, niets gekozen = verras. */
+export function parseMoods(mood) {
+  const keys = [...new Set((Array.isArray(mood) ? mood : String(mood || '').split(',')).map((k) => String(k).trim()).filter((k) => MOODS[k]))];
+  return keys.length ? keys : ['verras'];
+}
+/**
+ * Meerdere stemmingen samen. Genre-stemmingen tellen als "of" (licht óf spannend mag); per genre telt de beste.
+ * Vermijden alleen wat elke gekozen genre-stemming vermijdt en geen enkele zoekt. Gloednieuw en bios zijn filters ("en").
+ */
+function combineMoods(keys) {
+  const ms = keys.map((k) => MOODS[k]);
+  const genre = ms.filter((m) => m.fit);
+  const fit = genre.length ? genre.reduce((all, m) => { for (const [g, w] of Object.entries(m.fit)) all[g] = Math.max(all[g] || 0, w); return all; }, {}) : null;
+  const avoid = genre.length ? genre[0].avoid.filter((g) => genre.every((m) => m.avoid.includes(g)) && !fit[g]) : [];
+  return { fit, avoid, cinema: ms.some((m) => m.cinema), recentOnly: ms.some((m) => m.recentOnly), surprise: !genre.length };
+}
+export const moodLabel = (keys) => parseMoods(keys).map((k) => MOODS[k].label).join(' + ');
 /**
  * Vanavond-keuze: drie titels die nieuw zijn op je diensten (of op je watchlist staan), afgestemd op waar je zin in hebt.
- * mood "bios": wat vandaag (of anders eerstdaags) draait. maxRuntime in minuten (alleen films); exclude: ["movie:1", …] om andere te krijgen.
+ * mood: één stemming, meerdere als lijst of "spannend,vers". Met "bios": wat vandaag (of anders eerstdaags) draait.
+ * maxRuntime in minuten (alleen films); exclude: ["movie:1", …] om andere te krijgen.
  */
 export async function tonight(user, { mood = 'verras', type = 'all', maxRuntime = null, exclude = [], count = 3, recent = false } = {}) {
   const { items, profile } = await pool(user);
-  const m = MOODS[mood] || MOODS.verras;
+  const moods = parseMoods(mood);
+  const m = combineMoods(moods);
   const skip = new Set(exclude);
   const fitsMe = fitsTaste(profile);
   const fit = (c) => (m.fit && c.genres.length ? c.genres.reduce((s, g) => s + (m.fit[g] || 0), 0) / c.genres.length : 0);
@@ -369,7 +385,7 @@ export async function tonight(user, { mood = 'verras', type = 'all', maxRuntime 
   const results = pick(fits.sort((a, b) => rank(b) - rank(a)), count, null, { perGenre: Math.max(1, count - 1), perSeed: 1 })
     .map((c) => ({ ...withWhen(c), reason: c.onList ? `Staat al op je watchlist · ${c.reason.replace(/^./, (x) => x.toLowerCase())}` : c.reason,
       ...(m.cinema ? { shows: nextShows(c.cinema, { limit: 4, day: nextShows(c.cinema, { limit: 1, day: today }).length ? today : null }) } : {}) }));
-  return { results, profile, mood: MOODS[mood] ? mood : 'verras' };
+  return { results, profile, mood: moods.join(','), moods };
 }
 
 /**

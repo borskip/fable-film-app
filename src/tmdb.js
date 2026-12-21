@@ -67,6 +67,7 @@ export const details = async (type, id) => normalize(await tmdb(`/${type}/${id}`
 /** Details inclusief trefwoorden, makers, vergelijkbare titels en streamingaanbod (ruwe TMDb-vorm). */
 export const full = (type, id, opts) =>
   tmdb(`/${type}/${id}`, { append_to_response: 'credits,keywords,recommendations,watch/providers' }, 72 * HOUR, opts);
+export const collection = (id) => tmdb(`/collection/${id}`, {}, 7 * 24 * HOUR);
 export const discover = (type, params) => tmdb(`/discover/${type}`, params, 12 * HOUR);
 /** Genre-id → naam, voor films en series samen. */
 export async function genreNames() {
