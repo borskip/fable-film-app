@@ -1,7 +1,7 @@
 # Fly.io: één machine die altijd aan staat (planner voor tips en JustWatch draait in de server),
 # met een volume voor de SQLite-database. Niet opschalen naar meer machines: de database is één bestand.
 app = "fable-film-app"
-primary_region = "ams"
+primary_region = "fra"
 
 [build]
   dockerfile = "Dockerfile"
@@ -30,4 +30,4 @@ primary_region = "ams"
 
 [[vm]]
   size = "shared-cpu-1x"
-  memory = "256mb"
+  memory = "512mb"

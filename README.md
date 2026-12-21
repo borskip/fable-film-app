@@ -64,7 +64,7 @@ De app moet blijven draaien (webhook, dagelijkse JustWatch-ronde, tips uit zichz
 
 ```bash
 fly launch --copy-config --no-deploy              # kies zo nodig een andere app-naam
-fly volumes create data --region ams --size 1     # 1 GB voor data/app.db
+fly volumes create data --region fra --size 1     # 1 GB voor data/app.db
 fly secrets set TMDB_API_KEY=... TELEGRAM_BOT_TOKEN=... GEMINI_API_KEY=...
 fly deploy --ha=false                             # één machine: de database is één bestand
 npm run webhook -- https://<app>.fly.dev          # lokaal, met hetzelfde bot-token in .env.local
