@@ -58,6 +58,20 @@ npm run webhook -- delete                # webhook weer verwijderen
 
 In een Codespace moet poort 3000 op **Public** staan, anders kan Telegram er niet bij. Draai `npm run webhook` opnieuw nadat je het bot-token hebt vervangen.
 
+### Live zetten op Fly.io
+
+De app moet blijven draaien (webhook, dagelijkse JustWatch-ronde, tips uit zichzelf) en heeft een vaste schijf nodig voor de database. `Dockerfile` en `fly.toml` staan klaar: één machine in Amsterdam die niet in slaap valt, met een volume op `/data`.
+
+```bash
+fly launch --copy-config --no-deploy              # kies zo nodig een andere app-naam
+fly volumes create data --region ams --size 1     # 1 GB voor data/app.db
+fly secrets set TMDB_API_KEY=... TELEGRAM_BOT_TOKEN=... GEMINI_API_KEY=...
+fly deploy --ha=false                             # één machine: de database is één bestand
+npm run webhook -- https://<app>.fly.dev          # lokaal, met hetzelfde bot-token in .env.local
+```
+
+Een bot heeft maar één webhook: na de laatste stap komen berichten bij Fly aan en niet meer in je Codespace.
+
 Koppelen: klik op de website op **Telegram**, genereer een code en stuur `/koppel CODE` naar de bot. Watchlist en archief uit de chat worden samengevoegd met je webaccount.
 
 | In de chat | Wat er gebeurt |
