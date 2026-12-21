@@ -135,7 +135,7 @@ async function hook(update, secret = SECRET) {
 const from = { id: CHAT, first_name: 'Bors', username: 'borskip' };
 const say = (text) => hook({ message: { message_id: updateId, chat: { id: CHAT, type: 'private' }, from, text } });
 const press = (message, data) => hook({ callback_query: { id: `cb${updateId}`, from, data,
-  message: { message_id: message.id, chat: { id: CHAT, type: 'private' }, reply_markup: message.reply_markup } } });
+  message: { message_id: message.id, chat: { id: CHAT, type: 'private' }, reply_markup: message.reply_markup, text: message.text } } });
 const show = (label) => {
   console.log(`\n── ${label}`);
   for (const s of sent) {
@@ -532,6 +532,7 @@ try {
     const r = (await web('POST', '/api/tonight', { mood: 'bios' })).data.results;
     assert.deepEqual(titles(r), ['Oppenheimer']);
     assert.ok(r[0].shows.length && r[0].shows.every((x) => x.cinema === 'Vue Nijmegen' && x.url.endsWith('/kopen/1')), 'voorstellingen met boekingslink');
+    assert.ok(buttons(last('sendMessage')).some((b) => /^🎟 /.test(b.text) && b.url?.endsWith('/kopen/1')), 'boekknop in /bios');
   });
 
   await step('nieuwe seizoenen: alleen echt nieuwe; "alleen nieuwe releases"', async () => {
@@ -614,6 +615,19 @@ try {
     assert.equal(await run(code), 'false');
     assert.equal(sent.length, mark, 'niets meer dat past: geen bericht');
     assert.ok(n <= mark);
+    // Staat iets al een week op de watchlist: één keer vragen of het gezien is.
+    const ask = `import * as db from './src/db.js'; import { sendTip } from './src/bot.js';
+      db.db.prepare('UPDATE watchlist SET added_at = 0').run(); await sendTip(db.userByChat(${CHAT}), { scheduled: true });`;
+    await run(ask);
+    const q = last('sendMessage');
+    assert.match(q.text, /Al gezien\?/);
+    assert.ok(buttons(q).some((b) => /^s:.*:2$/.test(b.callback_data)) && buttons(q).some((b) => /^q:/.test(b.callback_data)));
+    const k = buttons(q).find((b) => /^q:/.test(b.callback_data)).callback_data;
+    await press({ id: 900, text: q.text.replace(/<[^>]+>/g, ''), reply_markup: q.reply_markup }, k);
+    assert.match(last('editMessageText').text, /blijft op je watchlist/);
+    const asked = sent.length;
+    await run(ask);
+    assert.ok(!sent.slice(asked).some((m) => m.method === 'sendMessage' && /Al gezien\?/.test(m.text) && m.text === q.text), 'niet twee keer over dezelfde titel');
   });
 
   await step('bot: randgevallen (onbekend commando, kapotte knop, lege update, dubbele update)', async () => {

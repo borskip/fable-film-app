@@ -74,6 +74,7 @@ db.exec(`
 for (const col of ['services TEXT', 'notify TEXT', 'last_tip_at INTEGER']) {
   try { db.exec(`ALTER TABLE users ADD COLUMN ${col}`); } catch { /* kolom bestaat al */ }
 }
+try { db.exec('ALTER TABLE watchlist ADD COLUMN asked_at INTEGER'); } catch { /* kolom bestaat al */ }
 // Eenmalige verhuizing van het oude model (beoordelingen in "taste", gezien-vinkje op de watchlist) naar het archief.
 db.exec(`
   BEGIN IMMEDIATE;
@@ -157,6 +158,10 @@ export const getWatchlist = (userId) =>
 export const inWatchlist = (userId, type, id) =>
   !!q('SELECT 1 FROM watchlist WHERE user_id = ? AND type = ? AND id = ?').get(userId, type, id);
 /** Zet een titel op de watchlist. Geeft false als hij er al op stond. Staat hij in het archief, dan blijft hij daar ook staan. */
+/** Oudste watchlist-titel die al minstens `days` dagen op de lijst staat en waarover we nog niet gevraagd hebben of je hem gezien hebt. */
+export const nextToAsk = (userId, days = 7) =>
+  q('SELECT * FROM watchlist WHERE user_id = ? AND asked_at IS NULL AND added_at < ? ORDER BY added_at LIMIT 1').get(userId, Date.now() - days * 864e5);
+export const markAsked = (userId, type, id) => q('UPDATE watchlist SET asked_at = ? WHERE user_id = ? AND type = ? AND id = ?').run(Date.now(), userId, type, id);
 export const addItem = (userId, m) =>
   q(`INSERT OR IGNORE INTO watchlist (user_id, type, id, title, year, poster, rating, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(userId, m.type, m.id, m.title, m.year ?? null, m.poster ?? null, m.rating ?? null, Date.now()).changes > 0;

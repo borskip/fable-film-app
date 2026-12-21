@@ -1,7 +1,7 @@
 import { TG_BASE, TG_TOKEN } from './config.js';
 import * as db from './db.js';
 import { search, details } from './tmdb.js';
-import { recommend, tonight, nextTip, digest, MOODS, FRESH_DAYS, parseMoods, moodLabel } from './recommend.js';
+import { recommend, tonight, nextTip, digest, MOODS, FRESH_DAYS, parseMoods, moodLabel, nextShows } from './recommend.js';
 import { preview, commit } from './import.js';
 import { chat, chatEnabled, announce } from './chat.js';
 import { serviceName } from './services.js';
@@ -21,6 +21,15 @@ const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt
 const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const icon = (type) => (type === 'tv' ? '📺' : '🎬');
 const timeOf = (iso) => new Date(iso).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Amsterdam' });
+const dayOf = (iso) => new Date(iso).toLocaleDateString('nl-NL', { timeZone: 'Europe/Amsterdam' });
+/** Eerstvolgende voorstellingen van een kaart (uit vanavond: m.shows; uit de tips: het bioscoopprogramma). */
+const showsOf = (m, limit = 3) => (m.shows?.length ? m.shows : m.cinema ? nextShows(m.cinema, { limit }) : []).slice(0, limit);
+/** Boekknop: "🎟 Pathé 20:15", of met dag erbij als het niet vandaag is. */
+const bookButton = (s) => {
+  const today = dayOf(s.at) === dayOf(Date.now());
+  const when = today ? timeOf(s.at) : `${new Date(s.at).toLocaleDateString('nl-NL', { weekday: 'short', timeZone: 'Europe/Amsterdam' })} ${timeOf(s.at)}`;
+  return { text: `🎟 ${String(s.cinema).replace(/\s+Nijmegen$/i, '')} ${when}${s.version ? ` ${s.version === 'OV' ? 'OV' : 'NL'}` : ''}`, url: s.url };
+};
 const label = (m) => `${m.title}${m.year ? ` (${m.year})` : ''}`;
 // Met link_preview_options (poster boven een kaart) geen disable_web_page_preview meesturen: die twee bijten elkaar.
 const send = (chatId, text, extra = {}) =>
@@ -96,10 +105,13 @@ function archiveView(user, query) {
 /** Eén titel als kaart met knoppen. extraRow: extra knoppenrij (bijvoorbeeld "andere tip"). */
 function cardView(user, m, extraRow) {
   const facts = [m.rating && `⭐ ${m.rating}`, m.runtime && `${m.runtime} min${m.type === 'tv' ? ' per afl.' : ''}`, m.services?.length ? m.services.map(serviceName).join(', ') : null].filter(Boolean).join(' · ');
+  const upcoming = showsOf(m);
   const shows = m.shows?.length ? `🎟 ${m.shows.map((s) => `${esc(s.cinema)} ${timeOf(s.at)}${s.version ? ` (${esc(s.version)})` : ''}`).join(' · ')}` : null;
   const text = [`${icon(m.type)} <b>${esc(label(m))}</b>`, facts && esc(facts), m.when && `📅 ${esc(m.when)}`, shows, m.reason && `<i>${esc(m.reason)}</i>`, m.overview && `\n${esc(cut(m.overview, 320))}`].filter(Boolean).join('\n');
   const k = `${m.type}:${m.id}`;
   const rows = [[{ text: `${db.inWatchlist(user.id, m.type, m.id) ? '✅' : '➕'} Watchlist`, callback_data: `t:${k}` }, { text: '👁 Gezien', callback_data: `a:${k}` }, { text: '✕ Niet voor mij', callback_data: `h:${k}` }]];
+  const book = upcoming.filter((x) => /^https?:/.test(x.url || '')).map(bookButton);
+  if (book.length) rows.push(book);
   if (extraRow) rows.push(extraRow);
   rows.push([{ text: 'ℹ️ Meer info en trailer', url: `https://www.themoviedb.org/${m.type}/${m.id}` }]);
   // De poster als voorvertoning boven de kaart: blijft een gewoon tekstbericht, dus knoppen en bewerken werken als altijd.
@@ -118,7 +130,10 @@ function tipsView(user, { results, profile }, kind = 'all', recent = false) {
   const hint = profile.count < 5 ? '\n\n💡 Hoe meer je beoordeelt, hoe persoonlijker de tips. Stuur gerust een lijst met films die je goed vond.' : '';
   return {
     text: `${TIP_TITLE[kind]}${recent ? ' · 🆕 alleen nieuwe releases' : ''}\n\n${taste}${lines.join('\n')}\n\n➕ = op je watchlist · 👁 = al gezien${hint}`,
-    reply_markup: { inline_keyboard: [...results.map((m) => [listButton(user, m), { text: '👁', callback_data: `a:${m.type}:${m.id}` }]), ...toggle] },
+    reply_markup: { inline_keyboard: [...results.map((m) => {
+      const s = showsOf(m, 1).find((x) => /^https?:/.test(x.url || ''));
+      return [listButton(user, m), { text: '👁', callback_data: `a:${m.type}:${m.id}` }, ...(s ? [{ ...bookButton(s), text: bookButton(s).text.replace(/^🎟 \S+ /, '🎟 ') }] : [])];
+    }), ...toggle] },
   };
 }
 const rateView = (m) => ({
@@ -185,7 +200,11 @@ async function sendTonight(chat, user, mood, page = 1) {
 export async function sendTip(user, { scheduled = false } = {}) {
   const chat = user.telegram_chat_id;
   if (!chat) return false;
-  if (scheduled) return sendDigest(user);
+  if (scheduled) {
+    const sent = await sendDigest(user);
+    await askSeen(user).catch((err) => console.error('gezien-vraag mislukt:', err.message));
+    return sent;
+  }
   const m = await nextTip(user);
   if (!m) {
     await send(chat, `🤔 Ik heb nu geen nieuwe tip: niets dat de afgelopen ${FRESH_DAYS} dagen op je diensten kwam of in de bios draait past nog bij je. Kies eventueel meer diensten op de website.`);
@@ -209,6 +228,18 @@ async function sendDigest(user) {
   else await send(user.telegram_chat_id, `💡 <b>Nieuw en echt iets voor jou</b>`);
   for (const m of results) await sendView(user.telegram_chat_id, cardView(user, m));
   await send(user.telegram_chat_id, '<i>Minder of vaker? /meldingen</i>', { disable_notification: true });
+  return true;
+}
+/** Staat iets al een week op je watchlist? Eén keer vragen of je het gezien hebt: met één tik gaat het met oordeel naar je archief. */
+async function askSeen(user) {
+  const m = db.nextToAsk(user.id);
+  if (!m) return false;
+  db.markAsked(user.id, m.type, m.id);
+  const k = `${m.type}:${m.id}`;
+  await send(user.telegram_chat_id, `👀 Je zette ${icon(m.type)} <b>${esc(label(m))}</b> op je watchlist. Al gezien?`, { disable_notification: true, reply_markup: { inline_keyboard: [
+    [{ text: '❤️ Geweldig', callback_data: `s:${k}:2` }, { text: '👍 Leuk', callback_data: `s:${k}:1` }, { text: '👎 Niks', callback_data: `s:${k}:-1` }],
+    [{ text: '⏳ Nog niet', callback_data: `q:${k}` }],
+  ] } });
   return true;
 }
 const looksLikeList = (text) => { const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean); return lines.length >= 4 && lines.every((l) => l.length <= 90); };
@@ -364,6 +395,9 @@ async function onCallback(cb) {
     db.hideItem(user.id, m); db.removeItem(user.id, type, id);
     toast = 'Die tip ik niet meer';
     await refreshButtons();
+  } else if (action === 'q') { // "nog niet" op de gezien-vraag
+    toast = 'Prima, hij blijft op je watchlist';
+    await edit({ text: `⏳ <b>${esc(cb.message.text?.match(/zette \S+ (.+?) op je/)?.[1] || 'Die titel')}</b> blijft op je watchlist.` });
   } else if (action === 's' && SCORES[a3]) { // oordeel uit "Wat vond je ervan?"
     const m = await details(type, id);
     db.archiveItem(user.id, m, Number(a3), 'telegram');
