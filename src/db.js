@@ -38,7 +38,7 @@ db.exec(`
     type TEXT NOT NULL CHECK (type IN ('movie','tv')),
     id INTEGER NOT NULL,
     title TEXT NOT NULL, year TEXT, poster TEXT, rating REAL,
-    score INTEGER,                     -- 2 geweldig, 1 leuk, -1 niks, NULL = gezien zonder oordeel
+    score INTEGER,                     -- 2 geweldig, 1 leuk, 0 oké, -1 niks, NULL = gezien zonder oordeel
     seen_at INTEGER NOT NULL,
     source TEXT,                       -- web | telegram | chat | import
     PRIMARY KEY (user_id, type, id)
@@ -175,7 +175,7 @@ export const archived = (userId, type, id) =>
   q('SELECT type, id, title, year, poster, rating, score, seen_at FROM archive WHERE user_id = ? AND type = ? AND id = ?').get(userId, type, id);
 /**
  * Archiveert een titel als gezien: haalt hem van de watchlist en uit "niet voor mij".
- * `score` undefined = bestaand oordeel laten staan; null = oordeel wissen; 2/1/-1 = oordeel zetten.
+ * `score` undefined = bestaand oordeel laten staan; null = oordeel wissen; 2/1/0/-1 = oordeel zetten.
  * Geeft { added } terug: true als de titel nieuw in het archief kwam.
  */
 export function archiveItem(userId, m, score, source = 'web', seenAt = Date.now()) {

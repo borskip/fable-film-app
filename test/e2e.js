@@ -200,6 +200,8 @@ try {
     s = (await web('POST', '/api/archive', { type: 'movie', id: 157336 })).data;
     assert.equal(s.archive[0].score, 2, 'zonder score blijft het oordeel staan');
     assert.equal((await web('POST', '/api/archive', { type: 'movie', id: 157336, score: 1 })).data.archive[0].score, 1);
+    assert.equal((await web('POST', '/api/archive', { type: 'movie', id: 157336, score: 0 })).data.archive[0].score, 0, 'oké (neutraal) kan ook');
+    assert.equal((await web('POST', '/api/archive', { type: 'movie', id: 157336, score: 1 })).data.archive[0].score, 1);
     assert.equal((await web('POST', '/api/archive', { type: 'movie', id: 157336, score: null })).data.archive[0].score, null, 'oordeel gewist, blijft gezien');
     assert.equal((await web('POST', '/api/archive', { type: 'movie', id: 157336, score: 5 })).status, 400);
     s = (await web('POST', '/api/archive/movie/157336/restore')).data;
@@ -257,7 +259,7 @@ try {
     assert.match(last('answerCallbackQuery').text, /Gearchiveerd/);
     const ask = last('sendMessage');
     assert.match(ask.text, /Pulp Fiction \(1994\)<\/b> staat in je archief/);
-    assert.deepEqual(buttons(ask).map((b) => b.callback_data), ['s:movie:680:2', 's:movie:680:1', 's:movie:680:-1']);
+    assert.deepEqual(buttons(ask).map((b) => b.callback_data), ['s:movie:680:2', 's:movie:680:1', 's:movie:680:0', 's:movie:680:-1']);
     await press({ id: 601, reply_markup: ask.reply_markup }, 's:movie:680:1');
     assert.match(last('editMessageText').text, /👍 Leuk – <b>Pulp Fiction/);
   });
@@ -323,6 +325,8 @@ try {
     assert.deepEqual(items.map((x) => x.match?.id ?? null), [27205, 603, 949, 116149, null, null, 13]);
     assert.deepEqual(items.map((x) => (x.hasScore ? x.score : 'x')), [2, 'x', 1, -1, 'x', 'x', 2]);
     assert.ok(items[5].dup && items.slice(0, 4).every((x) => x.sure));
+    const meh = (await web('POST', '/api/import/preview', { text: 'Heat 😐\nInception 5/10\nThe Matrix ★★' })).data.items;
+    assert.deepEqual(meh.map((x) => x.score), [0, 0, 0], 'oké (neutraal) uit 😐, 5/10 en twee sterren');
     assert.equal((await web('POST', '/api/import/preview', { text: '  ' })).status, 400);
     const r = (await web('POST', '/api/import', { items: items.filter((x) => x.match && x.match.id !== 13).map((x) => ({ ...x.match, score: x.hasScore ? x.score : 1 })) })).data;
     assert.deepEqual([r.added, r.updated, r.failed], [4, 0, 0]);
@@ -436,7 +440,7 @@ try {
 
   await step('bot: /archief met telling en zoeken', async () => {
     await say('/archief'); show('/archief');
-    assert.match(last('sendMessage').text, /Je archief<\/b> – 9 gezien\n❤️ 5 · 👍 3 · 👎 1 · zonder oordeel 0/);
+    assert.match(last('sendMessage').text, /Je archief<\/b> – 9 gezien\n❤️ 5 · 👍 3 · 😐 0 · 👎 1 · zonder oordeel 0/);
     await say('/archief matrix');
     assert.match(last('sendMessage').text, /Gevonden voor <b>matrix<\/b>:\n👍 🎬 The Matrix \(1999\)/);
   });

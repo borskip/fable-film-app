@@ -108,7 +108,7 @@ async function api(req, res, url) {
   if (route === 'POST /archive') { // gezien. score: 2 geweldig, 1 leuk, -1 niks, null = oordeel wissen; weggelaten = oordeel laten staan
     const body = await readJson(req);
     const [type, id] = mediaRef(body.type, body.id);
-    if (body.score !== undefined && ![2, 1, -1, null].includes(body.score)) throw new HttpError(400, 'Ongeldige beoordeling');
+    if (body.score !== undefined && ![2, 1, 0, -1, null].includes(body.score)) throw new HttpError(400, 'Ongeldige beoordeling');
     db.archiveItem(user.id, await details(type, id), body.score, 'web');
     return json(res, 200, await state(user));
   }

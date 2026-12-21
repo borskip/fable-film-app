@@ -22,7 +22,7 @@ const ALL_GENRES = [28, 12, 16, 35, 80, 99, 18, 10751, 14, 36, 27, 10402, 9648, 
 const canon = (ids) => [...new Set((ids || []).flatMap((g) => TV2MOVIE[g] || [g]))];
 const tvGenre = (g) => (SHARED.has(g) ? g : MOVIE2TV[g]);
 
-const SIGNAL = { 2: 2, 1: 1, [-1]: -1.5 };
+const SIGNAL = { 2: 2, 1: 1, 0: -0.2, [-1]: -1.5 }; // 0 = oké: gezien, maar het raakte je niet
 const SEEN_ONLY = 0.4, HIDDEN = -0.6;                    // gezien zonder oordeel / "niet voor mij"
 const PRIOR = { g: 3, k: 2.5, p: 1.5, d: 5, l: 5 };      // hoeveel voorbeelden nodig zijn voor een voorkeur zwaar telt
 const keywordsOf = (f) => f?.keywords?.keywords || f?.keywords?.results || [];
@@ -49,7 +49,7 @@ async function buildProfile(user) {
   const archive = db.getArchive(user.id);
   const signals = [
     ...archive.map((r) => ({ ...r, w: r.score == null ? SEEN_ONLY : SIGNAL[r.score] })),
-    ...db.getHidden(user.id).map((r) => ({ ...r, score: 0, w: HIDDEN })),
+    ...db.getHidden(user.id).map((r) => ({ ...r, score: undefined, hidden: true, w: HIDDEN })),
   ].slice(0, 500);
   const fulls = await mapPool(signals, 8, (r) => full(r.type, r.id, { stale: true }));
   const feat = new Map();
@@ -63,7 +63,7 @@ async function buildProfile(user) {
     for (const g of canon((f.genres || []).map((x) => x.id))) bump(`g:${g}`, null, r.w);
     for (const k of keywordsOf(f)) bump(`k:${k.id}`, k.name, r.w);
     for (const p of peopleOf(f)) bump(`p:${p.id}`, p.name, r.w * (p.role === 'maker' ? 1 : 0.6));
-    if (r.score === 0) return; // verborgen tips zeggen niets over tijdperk of taal
+    if (r.hidden) return; // verborgen tips zeggen niets over tijdperk of taal
     const d = decadeOf((f.release_date || f.first_air_date || '').slice(0, 4));
     if (d) bump(`d:${d}`, `jaren ${String(d).slice(2)}`, r.w);
     if (f.original_language) bump(`l:${f.original_language}`, f.original_language, r.w);

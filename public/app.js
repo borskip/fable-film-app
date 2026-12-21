@@ -33,8 +33,8 @@ const seen = (k) => state.archive.find((a) => key(a) === k);
 const ratedCount = () => state.archive.filter((a) => a.score != null).length;
 
 // --- weergave ---
-const RATE = [[2, '❤️', 'Geweldig'], [1, '👍', 'Leuk'], [-1, '👎', 'Niks voor mij']];
-const ICON = { 2: '❤️', 1: '👍', '-1': '👎' };
+const RATE = [[2, '❤️', 'Geweldig'], [1, '👍', 'Leuk'], [0, '😐', 'Oké (neutraal)'], [-1, '👎', 'Niks voor mij']];
+const ICON = { 2: '❤️', 1: '👍', 0: '😐', '-1': '👎' };
 function rateRow(m, ctx) {
   const a = seen(key(m));
   const extra = ctx === 'rec' || ctx === 'pick' ? '<button class="text" data-act="hide" title="Niet meer tonen">✕ Niet voor mij</button>'
@@ -107,7 +107,7 @@ function renderForYou() {
   const bits = [p.genres?.length && `Je houdt van <b>${p.genres.map(esc).join(' · ')}</b>`, p.people?.length && `vaak goed: <b>${p.people.slice(0, 4).map(esc).join(', ')}</b>`,
     p.avoid?.length && `minder: ${p.avoid.map(esc).join(', ')}`].filter(Boolean);
   $('#taste').innerHTML = bits.length ? `${bits.join(' · ')} <span>(op basis van ${n} beoordeling${n === 1 ? '' : 'en'})</span>`
-    : 'Nog onbekend. Beoordeel wat je gezien hebt met ❤️ 👍 👎, of <button class="link" data-import>plak een lijst met films</button> die je goed vond.';
+    : 'Nog onbekend. Beoordeel wat je gezien hebt met ❤️ 👍 😐 👎, of <button class="link" data-import>plak een lijst met films</button> die je goed vond.';
   const cal = state.mode === 'cal';
   $('#rtype').hidden = $('#reload').hidden = $('#recent').hidden = cal;
   $('#recent').classList.toggle('active', state.recent);
@@ -115,7 +115,7 @@ function renderForYou() {
   $('#tonight').hidden = cal;
   $('#reload').classList.toggle('active', state.feedStale);
   $('#reload').textContent = state.feedStale ? '↻ Ververs tips (smaak gewijzigd)' : '↻ Ververs tips';
-  $('#foryou-hint').textContent = cal ? 'Wat vond je hiervan? Tik ❤️ 👍 of 👎 bij wat je gezien hebt; de rest sla je over.'
+  $('#foryou-hint').textContent = cal ? 'Wat vond je hiervan? Tik ❤️ 👍 😐 of 👎 bij wat je gezien hebt; de rest sla je over.'
     : n < 5 ? 'Dit zijn nog algemene tips. Beoordeel minstens 5 titels of importeer een lijst, dan worden ze persoonlijk.'
     : !state.services.length ? 'Geen dienst gekozen: je ziet tips van alle aanbieders.' : '';
   renderTonight();
@@ -132,7 +132,7 @@ function renderForYou() {
   }
   $('#feed').innerHTML = html;
 }
-const AFILTERS = [['all', 'Alles'], ['2', '❤️ Geweldig'], ['1', '👍 Leuk'], ['-1', '👎 Niks'], ['none', 'Zonder oordeel']];
+const AFILTERS = [['all', 'Alles'], ['2', '❤️ Geweldig'], ['1', '👍 Leuk'], ['0', '😐 Oké'], ['-1', '👎 Niks'], ['none', 'Zonder oordeel']];
 function renderArchive() {
   const count = (f) => state.archive.filter((a) => f === 'all' || (f === 'none' ? a.score == null : String(a.score) === f)).length;
   $('#afilters').innerHTML = AFILTERS.map(([f, label]) => `<button data-afilter="${f}" class="${state.afilter === f ? 'active' : ''}">${label} <small>${count(f)}</small></button>`).join('');
@@ -226,7 +226,7 @@ function renderImport() {
   let html;
   if (i.step === 'paste') {
     html = `<h3>📥 Lijst importeren</h3>
-      <p>Plak films en series die je gezien hebt, één per regel. Een jaartal helpt bij titels die vaker voorkomen: <code>Heat (1995)</code>. Een eigen oordeel per regel mag ook: ❤️ 👍 👎, sterren of <code>8/10</code>.</p>
+      <p>Plak films en series die je gezien hebt, één per regel. Een jaartal helpt bij titels die vaker voorkomen: <code>Heat (1995)</code>. Een eigen oordeel per regel mag ook: ❤️ 👍 😐 👎, sterren of <code>8/10</code>.</p>
       <textarea id="imp-text" rows="11" placeholder="The Godfather (1972)&#10;Parasite&#10;Breaking Bad ❤️&#10;…">${esc(i.text)}</textarea>
       <h4>Regels zonder eigen oordeel tellen als</h4>
       <div class="filters">${FALLBACK.map(([s, label]) => `<button data-fallback="${s}" class="${i.fallback === s ? 'active' : ''}">${label}</button>`).join('')}</div>
@@ -427,7 +427,7 @@ $('#imp').addEventListener('click', async (e) => {
   const fb = e.target.closest('[data-fallback]');
   if (fb) { i.fallback = fb.dataset.fallback === 'null' ? null : +fb.dataset.fallback; return renderImport(); }
   const sc = e.target.closest('[data-imp-score]');
-  if (sc) { e.preventDefault(); const x = i.items[+sc.dataset.impScore]; x.score = { 2: 1, 1: -1, '-1': null, null: 2 }[x.score]; return renderImport(); }
+  if (sc) { e.preventDefault(); const x = i.items[+sc.dataset.impScore]; x.score = { 2: 1, 1: 0, 0: -1, '-1': null, null: 2 }[x.score]; return renderImport(); }
   const on = e.target.closest('[data-imp-on]');
   if (on) { i.items[+on.dataset.impOn].on = on.checked; return renderImport(); }
   const action = e.target.closest('[data-imp]')?.dataset.imp;

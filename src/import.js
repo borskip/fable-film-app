@@ -12,8 +12,9 @@ function readScore(line) {
   take(/(?:❤️|❤|♥️|♥|😍)/u, () => 2);
   take(/👍/u, () => 1);
   take(/👎/u, () => -1);
-  take(/([★⭐]+)(½)?\s*[☆]*/u, (m) => { const n = [...m[1].replace(/️/g, '')].length + (m[2] ? 0.5 : 0); return n >= 4 ? 2 : n >= 3 ? 1 : -1; });
-  take(/(?:^|[\s(\-–:])(\d{1,2}(?:[.,]\d)?)\s*\/\s*(5|10)\b\)?/, (m) => { const f = Number(m[1].replace(',', '.')) / Number(m[2]); return f >= 0.8 ? 2 : f >= 0.55 ? 1 : -1; });
+  take(/(?:😐|🤷‍♂️|🤷‍♀️|🤷|\bmeh\b)/iu, () => 0);
+  take(/([★⭐]+)(½)?\s*[☆]*/u, (m) => { const n = [...m[1].replace(/️/g, '')].length + (m[2] ? 0.5 : 0); return n >= 4 ? 2 : n >= 3 ? 1 : n >= 2 ? 0 : -1; });
+  take(/(?:^|[\s(\-–:])(\d{1,2}(?:[.,]\d)?)\s*\/\s*(5|10)\b\)?/, (m) => { const f = Number(m[1].replace(',', '.')) / Number(m[2]); return f >= 0.8 ? 2 : f >= 0.6 ? 1 : f >= 0.45 ? 0 : -1; });
   return [score, rest];
 }
 
@@ -87,11 +88,11 @@ export async function preview(user, text) {
 }
 
 /**
- * Zet titels in het archief. items: [{ type, id, score }] met score 2/1/-1 of null (gezien zonder oordeel).
+ * Zet titels in het archief. items: [{ type, id, score }] met score 2/1/0/-1 of null (gezien zonder oordeel).
  * Wat al in het archief staat houdt zijn oordeel, tenzij de import er zelf een meegeeft.
  */
 export async function commit(user, items, source = 'import') {
-  const valid = items.filter((x) => ['movie', 'tv'].includes(x?.type) && Number.isInteger(x.id) && [2, 1, -1, null].includes(x.score ?? null)).slice(0, 400);
+  const valid = items.filter((x) => ['movie', 'tv'].includes(x?.type) && Number.isInteger(x.id) && [2, 1, 0, -1, null].includes(x.score ?? null)).slice(0, 400);
   const infos = await mapPool(valid, 8, (x) => details(x.type, x.id));
   let added = 0, updated = 0, failed = 0;
   const now = Date.now();

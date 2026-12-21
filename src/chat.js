@@ -11,7 +11,7 @@ import { TIP_TIMEZONE } from './config.js';
 
 const SYSTEM = `Je bent de filmvriend achter een film-app (website en Telegram-bot, één gedeeld gesprek): je helpt één persoon kiezen wat die gaat kijken en houdt bij wat die gezien heeft. Je praat Nederlands, informeel en kort, zoals een vriend met veel filmkennis die appt.
 
-Wat je weet komt uit de tools. De gebruiker heeft een watchlist (nog te zien), een archief (gezien, met oordeel: geweldig, leuk, niks of geen oordeel) en een lijst streamingdiensten. Uit het archief is een smaakprofiel opgebouwd. Elke beurt begint met een regel context tussen blokhaken met de datum en de stand van zaken; die regel komt van de app, niet van de gebruiker.
+Wat je weet komt uit de tools. De gebruiker heeft een watchlist (nog te zien), een archief (gezien, met oordeel: geweldig, leuk, oké (neutraal: gezien maar het raakte niet), niks of geen oordeel) en een lijst streamingdiensten. Uit het archief is een smaakprofiel opgebouwd. Elke beurt begint met een regel context tussen blokhaken met de datum en de stand van zaken; die regel komt van de app, niet van de gebruiker.
 
 Zo werk je:
 - Vraagt iemand wat te kijken, gebruik dan recommend. Die kent de smaak. Standaard tip je alleen wat nieuw is: titels die de afgelopen ${FRESH_DAYS} dagen op de eigen diensten zijn gekomen, en films die nu in de bioscoop draaien bij Pathé, Vue of LUX in de buurt (Nijmegen). Let op: "nieuw op de dienst" kan ook een oude film zijn die net is toegevoegd; wil de gebruiker iets dat zelf ook nieuw is, gebruik dan recent_only. Ouder werk (kind "catalog" of "must_see") alleen als de gebruiker daar zelf duidelijk om vraagt, bijvoorbeeld "een klassieker" of "iets ouders".
@@ -27,8 +27,8 @@ Zo werk je:
 
 Vorm: platte tekst voor Telegram, zonder Markdown, sterretjes of kopjes. Een of twee korte alinea's is bijna altijd genoeg.`;
 
-const VERDICT = { geweldig: 2, leuk: 1, niks: -1, geen: null };
-const VERDICT_NAME = { 2: 'geweldig', 1: 'leuk', [-1]: 'niks' };
+const VERDICT = { geweldig: 2, leuk: 1, 'oké': 0, oke: 0, neutraal: 0, niks: -1, geen: null };
+const VERDICT_NAME = { 2: 'geweldig', 1: 'leuk', 0: 'oké', [-1]: 'niks' };
 const ref = { type: { type: 'string', enum: ['movie', 'tv'] }, id: { type: 'integer' } };
 const obj = (properties, required = []) => ({ type: 'object', properties, required });
 const brief = (m) => ({ type: m.type, id: m.id, title: m.title, year: m.year, tmdb_rating: m.rating });
@@ -59,11 +59,11 @@ function toolsFor(user, hooks, touched) {
       const rated = db.getRatings(user.id);
       const pickTitles = (score) => rated.filter((r) => r.score === score).slice(0, 15).map((r) => `${r.title}${r.year ? ` (${r.year})` : ''}`);
       return { rated_titles: profile.count, seen_titles: profile.seen, favourite_genres: profile.genres, avoids_genres: profile.avoid, themes: profile.themes, people: profile.people, eras: profile.decades,
-        recently_loved: pickTitles(2), recently_liked: pickTitles(1), recently_disliked: pickTitles(-1), services: db.getServices(db.userById(user.id)).map(serviceName) };
+        recently_loved: pickTitles(2), recently_liked: pickTitles(1), recently_meh: pickTitles(0), recently_disliked: pickTitles(-1), services: db.getServices(db.userById(user.id)).map(serviceName) };
     }),
     tool('get_watchlist', 'De watchlist van de gebruiker (nog te zien), nieuwste eerst.', obj({}), () => ({ items: db.getWatchlist(user.id).slice(0, 60).map((m) => brief(note(m))) })),
     tool('search_archive', 'Zoek in het archief van geziene titels. Zonder query krijg je de recentste. Gebruik dit om te checken of de gebruiker iets al gezien heeft en wat die ervan vond.',
-      obj({ query: { type: 'string', description: 'Deel van de titel' }, verdict: { type: 'string', enum: ['geweldig', 'leuk', 'niks', 'geen'] }, limit: { type: 'integer' } }), ({ query, verdict, limit }) => {
+      obj({ query: { type: 'string', description: 'Deel van de titel' }, verdict: { type: 'string', enum: ['geweldig', 'leuk', 'oké', 'niks', 'geen'] }, limit: { type: 'integer' } }), ({ query, verdict, limit }) => {
         const words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
         const all = db.getArchive(user.id);
         const hits = all.filter((r) => words.every((w) => r.title.toLowerCase().includes(w)) && (!(verdict in VERDICT) || r.score === VERDICT[verdict]));
@@ -112,8 +112,8 @@ function toolsFor(user, hooks, touched) {
       return { ok: true, title: m.title, already_on_watchlist: !db.addItem(user.id, m), ...(db.archived(user.id, type, id) ? { note: 'Staat ook al in het archief (eerder gezien).' } : {}) };
     }),
     tool('remove_from_watchlist', 'Haal een titel van de watchlist.', obj(ref, ['type', 'id']), (input) => { const { type, id } = titleRef(input); return { ok: true, was_on_watchlist: db.removeItem(user.id, type, id) }; }),
-    tool('mark_seen', 'Archiveer een titel als gezien; hij verdwijnt daarmee van de watchlist. verdict: geweldig, leuk of niks als de gebruiker dat heeft laten blijken; laat weg als je het niet weet (een bestaand oordeel blijft dan staan); "geen" wist het oordeel.',
-      obj({ ...ref, verdict: { type: 'string', enum: ['geweldig', 'leuk', 'niks', 'geen'] } }, ['type', 'id']), async (input) => {
+    tool('mark_seen', 'Archiveer een titel als gezien; hij verdwijnt daarmee van de watchlist. verdict: geweldig, leuk, oké (neutraal, "ging wel", "prima", "meh") of niks als de gebruiker dat heeft laten blijken; laat weg als je het niet weet (een bestaand oordeel blijft dan staan); "geen" wist het oordeel.',
+      obj({ ...ref, verdict: { type: 'string', enum: ['geweldig', 'leuk', 'oké', 'niks', 'geen'] } }, ['type', 'id']), async (input) => {
         const { type, id } = titleRef(input);
         const verdict = input.verdict in VERDICT ? input.verdict : undefined;
         const m = note(await details(type, id));

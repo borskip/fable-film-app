@@ -63,3 +63,4 @@ test('pick: één per reeks, genres en seeds gespreid', () => {
   assert.deepEqual(pick([m(1, [1]), m(2, [2])], 2, used).map((c) => c.id), [2]);
   assert.ok(used.has('movie:2'));
 });
+

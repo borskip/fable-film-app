@@ -64,8 +64,8 @@ const help = () => `${chatEnabled
 📥 Stuur een lijst met titels (één per regel) en ik zet ze in één keer in je archief.`;
 
 // --- berichten opbouwen ---
-const SCORES = { 2: '❤️ Geweldig', 1: '👍 Leuk', [-1]: '👎 Niks voor mij' };
-const VERDICT_ICON = { 2: '❤️', 1: '👍', [-1]: '👎' };
+const SCORES = { 2: '❤️ Geweldig', 1: '👍 Leuk', 0: '😐 Oké', [-1]: '👎 Niks' };
+const VERDICT_ICON = { 2: '❤️', 1: '👍', 0: '😐', [-1]: '👎' };
 const listButton = (user, m) => ({ text: `${db.inWatchlist(user.id, m.type, m.id) ? '✅' : '➕'} ${cut(label(m), 40)}`, callback_data: `t:${m.type}:${m.id}` });
 
 function searchView(user, query, results) {
@@ -96,7 +96,7 @@ function archiveView(user, query) {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const hits = words.length ? all.filter((r) => words.every((w) => r.title.toLowerCase().includes(w))) : all;
   const count = (s) => all.filter((r) => r.score === s).length;
-  const head = `🗄 <b>Je archief</b> – ${all.length} gezien\n❤️ ${count(2)} · 👍 ${count(1)} · 👎 ${count(-1)} · zonder oordeel ${count(null)}`;
+  const head = `🗄 <b>Je archief</b> – ${all.length} gezien\n❤️ ${count(2)} · 👍 ${count(1)} · 😐 ${count(0)} · 👎 ${count(-1)} · zonder oordeel ${count(null)}`;
   if (!hits.length) return { text: `${head}\n\nNiets gevonden voor <b>${esc(query)}</b>.` };
   const lines = hits.slice(0, 20).map((r) => `${VERDICT_ICON[r.score] || '▫️'} ${icon(r.type)} ${esc(label(r))}`);
   const more = hits.length > 20 ? `\n…en nog ${hits.length - 20}. Zoek met <code>/archief titel</code> of kijk op de website.` : '';
@@ -138,7 +138,7 @@ function tipsView(user, { results, profile }, kind = 'all', recent = false) {
 }
 const rateView = (m) => ({
   text: `🗄 <b>${esc(label(m))}</b> staat in je archief. Wat vond je ervan?`,
-  reply_markup: { inline_keyboard: [Object.entries(SCORES).sort((a, b) => b[0] - a[0]).map(([score, text]) => ({ text, callback_data: `s:${m.type}:${m.id}:${score}` }))] },
+  reply_markup: { inline_keyboard: (([a, b, c, d]) => [[a, b], [c, d]])(Object.entries(SCORES).sort((a, b) => b[0] - a[0]).map(([score, text]) => ({ text, callback_data: `s:${m.type}:${m.id}:${score}` }))) },
 });
 /**
  * Stemmingen aanvinken: elke knop draagt de keuze ná het tikken (v:licht,spannend), "Zoek" haalt de tips op (m:licht,spannend:1).
@@ -237,7 +237,8 @@ async function askSeen(user) {
   db.markAsked(user.id, m.type, m.id);
   const k = `${m.type}:${m.id}`;
   await send(user.telegram_chat_id, `👀 Je zette ${icon(m.type)} <b>${esc(label(m))}</b> op je watchlist. Al gezien?`, { disable_notification: true, reply_markup: { inline_keyboard: [
-    [{ text: '❤️ Geweldig', callback_data: `s:${k}:2` }, { text: '👍 Leuk', callback_data: `s:${k}:1` }, { text: '👎 Niks', callback_data: `s:${k}:-1` }],
+    [{ text: '❤️ Geweldig', callback_data: `s:${k}:2` }, { text: '👍 Leuk', callback_data: `s:${k}:1` }],
+    [{ text: '😐 Oké', callback_data: `s:${k}:0` }, { text: '👎 Niks', callback_data: `s:${k}:-1` }],
     [{ text: '⏳ Nog niet', callback_data: `q:${k}` }],
   ] } });
   return true;
@@ -309,7 +310,7 @@ async function onMessage(msg) {
     case 'gezien': return arg ? plainSearch(chat, user, arg, { seen: true }) : send(chat, 'Gebruik: <code>/gezien Titel</code>. Of stuur een lijst met titels (één per regel) om er veel tegelijk te archiveren.');
     case 'zoek': return arg ? plainSearch(chat, user, arg) : send(chat, 'Gebruik: <code>/zoek Titel</code>');
     case 'meldingen': return sendView(chat, notifyView(user));
-    case 'importeer': case 'import': return arg && looksLikeList(arg) ? startImport(chat, user, arg) : send(chat, '📥 Stuur me je lijst als gewoon bericht: één titel per regel, eventueel met jaar (<code>Heat (1995)</code>) en een oordeel (❤️ 👍 👎 of <code>8/10</code>). Een lange lijst mag in meerdere berichten.');
+    case 'importeer': case 'import': return arg && looksLikeList(arg) ? startImport(chat, user, arg) : send(chat, '📥 Stuur me je lijst als gewoon bericht: één titel per regel, eventueel met jaar (<code>Heat (1995)</code>) en een oordeel (❤️ 👍 😐 👎 of <code>8/10</code>). Een lange lijst mag in meerdere berichten.');
     case 'reset': case 'opnieuw': db.clearChat(user.id); return send(chat, '🧹 Schone lei: ik ben ons vorige gesprek vergeten. Je watchlist, archief en smaak blijven natuurlijk bewaard.');
     default: return send(chat, help());
   }
