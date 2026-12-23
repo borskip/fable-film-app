@@ -43,7 +43,7 @@ db.exec(`
     source TEXT,                       -- web | telegram | chat | import
     PRIMARY KEY (user_id, type, id)
   );
-  -- Alleen nog voor "niet voor mij" (score 0): titels die je niet als tip wilt zien.
+  -- Alleen nog voor weggeveegde titels (score 0; kind: skip of taste).
   CREATE TABLE IF NOT EXISTS taste (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     type TEXT NOT NULL CHECK (type IN ('movie','tv')),
@@ -120,6 +120,8 @@ db.exec(`
 for (const col of ['services TEXT', 'notify TEXT', 'last_tip_at INTEGER', 'first_name TEXT', 'member INTEGER NOT NULL DEFAULT 0', 'dm INTEGER']) {
   try { db.exec(`ALTER TABLE users ADD COLUMN ${col}`); } catch { /* kolom bestaat al */ }
 }
+// Wat vóór deze kolom is weggeklikt heeft geen soort en telt als "geen zin in".
+try { db.exec('ALTER TABLE taste ADD COLUMN kind TEXT'); } catch { /* kolom bestaat al */ }
 // Verhuizing: één sessie per gebruiker (users.token) → de tabel sessions; en een groep telt niet meer als persoon
 // (vroeger kreeg een groepschat, met een negatieve id, één gedeelde "gebruiker"; een webaccount dat daaraan hing komt weer vrij).
 db.exec(`
@@ -202,8 +204,8 @@ function merge(from, to) {
     SELECT ?, type, id, title, year, poster, rating, added_at, asked_at FROM watchlist w WHERE user_id = ?
       AND NOT EXISTS (SELECT 1 FROM archive a WHERE a.user_id = ? AND a.type = w.type AND a.id = w.id)`).run(to, from, to).changes);
   q(`DELETE FROM watchlist WHERE user_id = ? AND EXISTS (SELECT 1 FROM archive a WHERE a.user_id = ? AND a.type = watchlist.type AND a.id = watchlist.id)`).run(to, to);
-  q(`INSERT OR IGNORE INTO taste (user_id, type, id, title, year, poster, score, rated_at)
-    SELECT ?, type, id, title, year, poster, score, rated_at FROM taste t WHERE user_id = ?
+  q(`INSERT OR IGNORE INTO taste (user_id, type, id, title, year, poster, score, rated_at, kind)
+    SELECT ?, type, id, title, year, poster, score, rated_at, kind FROM taste t WHERE user_id = ?
       AND NOT EXISTS (SELECT 1 FROM archive a WHERE a.user_id = ? AND a.type = t.type AND a.id = t.id)`).run(to, from, to);
   q('INSERT OR IGNORE INTO tipped (user_id, type, id, tipped_at) SELECT ?, type, id, tipped_at FROM tipped WHERE user_id = ?').run(to, from);
   q('INSERT OR IGNORE INTO chat_history (user_id, json, updated_at) SELECT ?, json, updated_at FROM chat_history WHERE user_id = ?').run(to, from);
@@ -313,7 +315,7 @@ export const getArchive = (userId) =>
 export const archived = (userId, type, id) =>
   q('SELECT type, id, title, year, poster, rating, score, seen_at FROM archive WHERE user_id = ? AND type = ? AND id = ?').get(userId, type, id);
 /**
- * Archiveert een titel als gezien: haalt hem van de watchlist en uit "niet voor mij".
+ * Archiveert een titel als gezien: haalt hem van de watchlist en uit de weggeveegde titels.
  * `score` undefined = bestaand oordeel laten staan; null = oordeel wissen; 2/1/0/-1 = oordeel zetten.
  * Geeft { added } terug: true als de titel nieuw in het archief kwam.
  */
@@ -336,13 +338,18 @@ export const unarchive = (userId, type, id) =>
 /** Beoordeelde titels (voor het smaakprofiel), nieuwste eerst. */
 export const getRatings = (userId) => getArchive(userId).filter((r) => r.score != null);
 
-// --- niet voor mij ---
+// --- weggeveegd ---
+// 'skip' = geen zin in: zegt niets over je smaak en mag na een halfjaar nog eens langskomen. 'taste' = niet mijn smaak: telt licht mee en blijft weg.
+export const HIDE_KINDS = ['skip', 'taste'];
+const SKIP_DAYS = 182;
 export const getHidden = (userId) =>
-  q('SELECT type, id, title, year, poster, rated_at FROM taste WHERE user_id = ? AND score = 0 ORDER BY rated_at DESC').all(userId);
-export const hideItem = (userId, m) =>
-  q(`INSERT INTO taste (user_id, type, id, title, year, poster, score, rated_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)
-     ON CONFLICT (user_id, type, id) DO UPDATE SET rated_at = excluded.rated_at`)
-    .run(userId, m.type, m.id, m.title, m.year ?? null, m.poster ?? null, Date.now());
+  q(`SELECT type, id, title, year, poster, rated_at, COALESCE(kind, 'skip') AS kind FROM taste
+    WHERE user_id = ? AND score = 0 AND (kind = 'taste' OR rated_at > ?) ORDER BY rated_at DESC, rowid DESC`).all(userId, Date.now() - SKIP_DAYS * 864e5);
+export const hiddenKind = (userId, type, id) => getHidden(userId).find((x) => x.type === type && x.id === id)?.kind || null;
+export const hideItem = (userId, m, kind = 'skip') =>
+  q(`INSERT INTO taste (user_id, type, id, title, year, poster, score, rated_at, kind) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+     ON CONFLICT (user_id, type, id) DO UPDATE SET rated_at = excluded.rated_at, kind = excluded.kind`)
+    .run(userId, m.type, m.id, m.title, m.year ?? null, m.poster ?? null, Date.now(), kind);
 export const unhideItem = (userId, type, id) =>
   q('DELETE FROM taste WHERE user_id = ? AND type = ? AND id = ?').run(userId, type, id).changes > 0;
 

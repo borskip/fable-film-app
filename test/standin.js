@@ -116,7 +116,8 @@ export const mock = http.createServer(async (req, res) => {
     if (one) {
       const m = MOVIES.find((x) => x.id === +one[2] && x.media_type === one[1]);
       out = m && { ...m, keywords: { keywords: [{ id: m.kw, name: m.kw === 1 ? 'tijd' : 'overig' }] }, recommendations: { results: ofType(m.media_type).filter((x) => x.id !== m.id) },
-        credits: { crew: m.director ? [{ ...m.director, job: 'Director' }] : [], cast: [] }, created_by: m.creator ? [m.creator] : [],
+        credits: { crew: m.director ? [{ ...m.director, job: 'Director' }] : [], cast: [{ id: 1, name: 'Acteur Een', character: 'Held' }] }, created_by: m.creator ? [m.creator] : [],
+        videos: { results: [{ site: 'YouTube', key: 'teaser12345', type: 'Teaser', official: true, iso_639_1: 'en' }, { site: 'YouTube', key: 'trailer1234', type: 'Trailer', iso_639_1: 'en' }] }, external_ids: { imdb_id: `tt${1000000 + m.id}` }, backdrop_path: `/b${m.id}.jpg`,
         'watch/providers': { results: { NL: { flatrate: [{ provider_id: m.provider }] } } } };
     } else if (/^\/discover\/(movie|tv)$/.test(p)) out = { results: +url.searchParams.get('page') > 1 ? [] : ofType(p.split('/')[2]) };
     else if (/^\/genre\/(movie|tv)\/list$/.test(p)) out = { genres: Object.values(G) };

@@ -23,7 +23,7 @@ const canon = (ids) => [...new Set((ids || []).flatMap((g) => TV2MOVIE[g] || [g]
 const tvGenre = (g) => (SHARED.has(g) ? g : MOVIE2TV[g]);
 
 const SIGNAL = { 2: 2, 1: 1, 0: -0.2, [-1]: -1.5 }; // 0 = oké: gezien, maar het raakte je niet
-const SEEN_ONLY = 0.4, HIDDEN = -0.6;                    // gezien zonder oordeel / "niet voor mij"
+const SEEN_ONLY = 0.4, HIDDEN = -0.6;                    // gezien zonder oordeel / "niet mijn smaak" ("geen zin in" telt niet mee)
 const PRIOR = { g: 3, k: 2.5, p: 1.5, d: 5, l: 5 };      // hoeveel voorbeelden nodig zijn voor een voorkeur zwaar telt
 const keywordsOf = (f) => f?.keywords?.keywords || f?.keywords?.results || [];
 const decadeOf = (year) => (year ? Math.floor(Number(year) / 10) * 10 : null);
@@ -49,7 +49,7 @@ async function buildProfile(user) {
   const archive = db.getArchive(user.id);
   const signals = [
     ...archive.map((r) => ({ ...r, w: r.score == null ? SEEN_ONLY : SIGNAL[r.score] })),
-    ...db.getHidden(user.id).map((r) => ({ ...r, score: undefined, hidden: true, w: HIDDEN })),
+    ...db.getHidden(user.id).filter((r) => r.kind === 'taste').map((r) => ({ ...r, score: undefined, hidden: true, w: HIDDEN })),
   ].slice(0, 500);
   const fulls = await mapPool(signals, 8, (r) => full(r.type, r.id, { stale: true }));
   const feat = new Map();
@@ -100,7 +100,9 @@ async function buildPool(user, { services = null, extra = [] } = {}) {
   const ids = providerIds(selected);
   const watchlist = db.getWatchlist(user.id);
   const onList = new Set(watchlist.map(key));
-  const exclude = new Set([...db.getArchive(user.id), ...db.getHidden(user.id)].map(key));
+  // Voor een groep valt "geen zin in" niet weg (een ander kan je overhalen), "niet mijn smaak" wel.
+  const hidden = db.getHidden(user.id), skipped = new Set(hidden.filter((x) => x.kind === 'skip').map(key));
+  const exclude = new Set([...db.getArchive(user.id), ...(services ? hidden.filter((x) => x.kind === 'taste') : hidden)].map(key));
 
   const cands = new Map();
   const add = (m, { rec = 0, seed = null, tag = null, person = null, extra = null, force = false } = {}) => {
@@ -222,7 +224,7 @@ async function buildPool(user, { services = null, extra = [] } = {}) {
       type: m.type, id: m.id, title: m.title, year: m.year, poster: m.poster, rating: m.rating, votes: m.votes, overview: m.overview,
       genres: canon(m.genres), genreNames: m.genres.map((g) => names[g]).filter(Boolean).slice(0, 3), runtime: runtimeOf(f),
       services, elsewhere: !services.length && servicesFor(f, allKeys).length > 0, available: !selected.length || services.length > 0,
-      reason, personal: !!(seasonReason || sequel.reason || (c.seed && c.rec > 0 && c.seedW / maxRec > 0.25) || maker || likedGenres.length), peopleReason, score, collection: coll, gScore, pScore, tags: c.tags, seed: c.seed && c.rec > 0 ? c.seed : null, onList: onList.has(key(m)),
+      skipped: skipped.has(key(m)), reason, personal: !!(seasonReason || sequel.reason || (c.seed && c.rec > 0 && c.seedW / maxRec > 0.25) || maker || likedGenres.length), peopleReason, score, collection: coll, gScore, pScore, tags: c.tags, seed: c.seed && c.rec > 0 ? c.seed : null, onList: onList.has(key(m)),
       addedAt: c.addedAt || null, season, released, recent: !!released && released >= isoDaysAgo(RECENT_DAYS), followUp: !!seasonReason, cinema: c.cinema || null, soon: c.soon || false,
     });
   });
@@ -243,7 +245,7 @@ const pools = new Map();
 function pool(user, opts = {}) {
   const fresh = db.userById(user.id) || user;
   const slot = `${fresh.id}${opts.services ? ':groep' : ''}`;
-  const sig = JSON.stringify([opts.services, opts.extra?.map(key), db.getArchive(fresh.id).map((r) => [r.type, r.id, r.score]), db.getHidden(fresh.id).map(key), db.getWatchlist(fresh.id).map(key), db.getServices(fresh), dayNumber(), justWatchStatus().at, justWatchStatus().days, Object.values(cinemaStatus()).map((x) => x.at)]);
+  const sig = JSON.stringify([opts.services, opts.extra?.map(key), db.getArchive(fresh.id).map((r) => [r.type, r.id, r.score]), db.getHidden(fresh.id).map((x) => key(x) + x.kind), db.getWatchlist(fresh.id).map(key), db.getServices(fresh), dayNumber(), justWatchStatus().at, justWatchStatus().days, Object.values(cinemaStatus()).map((x) => x.at)]);
   const hit = pools.get(slot);
   if (hit && hit.sig === sig && hit.at > Date.now() - 20 * 60e3) return hit.promise;
   const promise = buildPool(fresh, opts);
@@ -253,7 +255,7 @@ function pool(user, opts = {}) {
   return promise;
 }
 
-const card = ({ score, personal, gScore, pScore, tags, seed, genres, votes, peopleReason, followUp, collection, ...m }) => m;
+const card = ({ score, personal, skipped, gScore, pScore, tags, seed, genres, votes, peopleReason, followUp, collection, ...m }) => m;
 const byType = (items, type) => (type === 'movie' || type === 'tv' ? items.filter((c) => c.type === type) : items);
 
 const fmtDay = (iso) => new Date(iso).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short', timeZone: 'Europe/Amsterdam' });
@@ -458,7 +460,7 @@ async function groupPool(users) {
     if (each.some((c) => !c)) continue;                                               // iemand zag hem al of wil hem niet
     if (each.some((c) => c.followUp) && !each.every((c) => c.followUp)) continue;     // seizoen 5 is niets voor wie seizoen 1 nog moet zien
     const by = each.map((c, i) => {
-      const above = c.score - tasteThreshold(pools[i].profile.conf ?? 0);
+      const raw = c.score - tasteThreshold(pools[i].profile.conf ?? 0), above = c.skipped ? Math.min(raw, -0.25) : raw; // weggeveegd: hooguit 😐
       return { user: users[i].id, name: db.nameOf(users[i]), wants: c.onList, above, level: above >= 0.7 ? 'top' : above >= 0 ? 'ok' : above >= -0.5 ? 'mwah' : 'nee' };
     });
     const above = by.map((x) => x.above), wants = by.filter((x) => x.wants).length;

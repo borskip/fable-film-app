@@ -126,7 +126,7 @@ try {
     await press(tim, setup, btn(next, /Zoek titels/)); show('stemronde');
     vote = last('editMessageText');
     assert.match(vote.text, /Wat gaan we kijken/);
-    assert.match(vote.text, /1\. 🎬 <b><a href="https:\/\/www\.themoviedb\.org\/movie\/157336">Interstellar/, 'wat twee mensen willen staat bovenaan');
+    assert.match(vote.text, /1\. 🎬 <b><a href="https:\/\/www\.imdb\.com\/title\/tt1157336\/">Interstellar/, 'wat twee mensen willen staat bovenaan');
     assert.match(vote.text, /Lisa &lt;3 📌/);
     assert.ok(!/>Inception \(/.test(vote.text), 'Bors zag Inception al');
     assert.match(vote.text, /<i>Bors vond Inception geweldig<\/i>/);
@@ -264,6 +264,14 @@ try {
     assert.match(r.reply, /geen antwoord of doet er te lang over/); assert.ok(Date.now() - t < 4000, `duurde ${Date.now() - t} ms`);
     ai.slow = 0; ai.script = [aiText('Weer wakker.')];
     assert.equal((await web('POST', '/chat', { text: 'en nu?' })).data.reply, 'Weer wakker.', 'de rij zit niet vast');
+  });
+
+  await step('wegvegen in een groep: "geen zin in" blokkeert niet, "niet mijn smaak" wel', async () => {
+    const out = JSON.parse(await run(`import * as db from './src/db.js'; import { groupPicks } from './src/recommend.js';
+      const us = db.groupUsers(${GROUP}).slice(0, 2), bors = db.userByChat(11), m = { type: 'movie', id: 577922, title: 'Tenet' }, find = async () => (await groupPicks(us, { kind: 'new', count: 8 })).results.find((x) => x.id === m.id)?.by.find((x) => x.name === 'Bors').level ?? null;
+      const a = await find(); db.hideItem(bors.id, m); const b = await find(); db.hideItem(bors.id, m, 'taste'); const c = await find(); db.unhideItem(bors.id, 'movie', m.id);
+      db.hideItem(bors.id, m); db.db.prepare('UPDATE taste SET rated_at = 1').run(); const d = db.getHidden(bors.id).length; db.unhideItem(bors.id, 'movie', m.id); console.log(JSON.stringify([a !== null, b, c, d]));`));
+    assert.deepEqual(out, [true, 'mwah', null, 0]);
   });
 
   await step('uit zichzelf: groepstips één keer, en de dag erna "hoe was hij?"', async () => {

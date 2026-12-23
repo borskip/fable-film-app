@@ -8,7 +8,8 @@ import { preview } from './import.js';
 import { groupChat, chatEnabled } from './chat.js';
 import { isMember } from './auth.js';
 import { serviceName } from './services.js';
-import { tg, send, sendView, sendPlain, editView, whileTyping, typing, esc, cut, icon, label, joinNames, facts, showsOf, bookButtons, tmdbUrl, posterPreview, SCORES, VERDICT_ICON, NOTIFY_LABEL, botUsername, ignoreUnchanged } from './telegram.js';
+import { withLinks } from './info.js';
+import { tg, send, sendView, sendPlain, editView, whileTyping, typing, esc, cut, icon, label, joinNames, facts, showsOf, bookButtons, infoUrl, infoRow, posterPreview, SCORES, VERDICT_ICON, NOTIFY_LABEL, botUsername, ignoreUnchanged } from './telegram.js';
 
 export const GROUP_COMMANDS = [
   ['samen', 'Samen kiezen: wie kijkt er mee en waar hebben jullie zin in?'],
@@ -40,7 +41,7 @@ const byTg = (users, ids) => users.filter((u) => ids.includes(u.telegram_chat_id
 const names = (users) => joinNames(users.map((u) => esc(db.nameOf(u))));
 const LEVEL = { top: '🔥', ok: '👍', mwah: '😐', nee: '👎' };
 const byLine = (m) => (m.by?.length ? m.by.map((x) => `${LEVEL[x.level]} ${esc(x.name)}${x.wants ? ' 📌' : ''}`).join(' · ') : '');
-const link = (m) => `<a href="${tmdbUrl(m)}">${esc(label(m))}</a>`;
+const link = (m) => `<a href="${esc(infoUrl(m))}">${esc(label(m))}</a>`;
 
 /** Meldt de afzender aan bij de groep. Geeft { chat, user, users } of null als de bot hier (nog) niet mag werken. */
 function enter(chat, from) {
@@ -110,7 +111,7 @@ const listButton = (users, m, text = cut(label(m), 34)) => ({ text: listText(use
 function cardView(users, m, { head = '', seenText = '👁 Gezien' } = {}) {
   const k = `${m.type}:${m.id}`, book = bookButtons(m);
   const text = [head, `${icon(m.type)} <b>${esc(label(m))}</b>`, esc(facts(m)), m.when && `📅 ${esc(m.when)}`, byLine(m) || statusLine(users, m), m.reason && `<i>${esc(m.reason)}</i>`, m.overview && `\n${esc(cut(m.overview, 320))}`].filter(Boolean).join('\n');
-  return { text, ...J([[listButton(users, m, 'Watchlist'), { text: seenText, callback_data: `a:${k}` }], ...(book.length ? [book] : []), [{ text: 'ℹ️ Meer info en trailer', url: tmdbUrl(m) }]]), ...posterPreview(m) };
+  return { text, ...J([[listButton(users, m, 'Watchlist'), { text: seenText, callback_data: `a:${k}` }], ...(book.length ? [book] : []), infoRow(m)]), ...posterPreview(m) };
 }
 function tipsView(users, results, title) {
   const lines = results.map((m, i) => [`${i + 1}. ${icon(m.type)} <b>${link(m)}</b>${facts(m) ? ` · ${esc(facts(m))}` : ''}`, m.when && `📅 ${esc(m.when)}`, byLine(m), m.reason && `<i>${esc(m.reason)}</i>`].filter(Boolean).join('\n    '));
@@ -123,11 +124,11 @@ function verdictView(users, m, question = 'wat vonden jullie?') {
   const buttons = Object.entries(SCORES).sort((a, b) => b[0] - a[0]).map(([score, text]) => ({ text, callback_data: `s:${m.type}:${m.id}:${score}` }));
   return { text: `🗄 <b>${esc(label(m))}</b> – ${question}\n\n${seen.join('\n') || 'Nog geen oordelen.'}\n\nTik je eigen oordeel: het komt in je eigen archief en maakt de tips beter.`, ...J([buttons.slice(0, 2), buttons.slice(2)]) };
 }
-function watchlistView(users) {
+async function watchlistView(users) {
   const all = groupWatchlist(users);
   if (!all.length) return { text: '📋 Jullie watchlists zijn nog leeg. Zet iets op je lijst met ➕ onder een tip, of zoek met <code>/zoek Titel</code>.' };
   const who = (ids) => names(users.filter((u) => ids.includes(u.id)));
-  const items = all.slice(0, 20);
+  const items = await withLinks(all.slice(0, 20));
   const open = items.filter((m) => !m.seen.length);
   const line = (m) => `${icon(m.type)} <b>${link(m)}</b> – ${who(m.wants)}${m.seen.length ? ` <i>(al gezien: ${who(m.seen)})</i>` : ''}`;
   const both = open.filter((m) => m.wants.length > 1), one = items.filter((m) => !both.includes(m));
@@ -150,7 +151,7 @@ const notifyView = (chatId) => {
 };
 
 // --- stemronde ---
-const slim = (m) => ({ type: m.type, id: m.id, title: m.title, year: m.year, poster: m.poster, rating: m.rating, runtime: m.runtime || null, services: m.services || [], when: m.when || null, reason: m.reason || '', by: m.by || [], overview: cut(m.overview || '', 320), shows: showsOf(m) });
+const slim = (m) => ({ type: m.type, id: m.id, title: m.title, year: m.year, poster: m.poster, rating: m.rating, runtime: m.runtime || null, services: m.services || [], when: m.when || null, reason: m.reason || '', by: m.by || [], overview: cut(m.overview || '', 320), shows: showsOf(m), imdb: m.imdb || null, trailer: m.trailer || null });
 async function post(round, view) {
   round.messageId = (await sendView(round.chatId, view)).message_id;
   db.saveRound(round);
@@ -164,7 +165,7 @@ export async function startSetup(ctx, moods = []) {
 export async function startVote(chatId, refs, who = null) {
   const users = db.groupUsers(chatId);
   const unique = [...new Map(refs.map((r) => [`${r.type}:${r.id}`, r])).values()].slice(0, 6);
-  const titles = (await Promise.all(unique.map((r) => groupTitle(users, r.type, r.id).catch(() => null)))).filter(Boolean).map(slim);
+  const titles = (await withLinks((await Promise.all(unique.map((r) => groupTitle(users, r.type, r.id).catch(() => null)))).filter(Boolean))).map(slim);
   if (titles.length < 2) throw new Error('minstens twee verschillende titels nodig');
   const round = db.createRound(chatId, 'vote', { who: who || users.map((u) => u.telegram_chat_id), moods: [], type: 'all', len: 0, shown: [], titles, votes: {}, own: true });
   return post(round, voteView(round, users));
@@ -178,7 +179,7 @@ async function searchTitles(round, users) {
     db.saveRound(round);
     return setupView(round, users, again ? '🤔 Meer heb ik hier niet voor. Kies een andere stemming.' : '🤔 Ik vind hier niets voor dat bij iedereen past en dat niemand al zag. Probeer andere of minder stemmingen.');
   }
-  Object.assign(round, { status: 'vote', titles: results.map(slim), votes: {}, shown: [...round.shown, ...results.map((m) => `${m.type}:${m.id}`)].slice(-60) });
+  Object.assign(round, { status: 'vote', titles: (await withLinks(results)).map(slim), votes: {}, shown: [...round.shown, ...results.map((m) => `${m.type}:${m.id}`)].slice(-60) });
   db.saveRound(round);
   return voteView(round, users);
 }
@@ -259,7 +260,7 @@ async function askVerdicts(chatId, users, m, question) {
 // --- berichten ---
 async function findAndShow(ctx, query, { seen = false } = {}) {
   let results;
-  try { results = (await search(query)).slice(0, 5); } catch (err) {
+  try { results = await withLinks((await search(query)).slice(0, 5)); } catch (err) {
     console.error('zoeken mislukt:', err.message);
     return send(ctx.chat, '⚠️ Zoeken lukt nu even niet. Probeer het zo nog eens.');
   }
@@ -293,7 +294,7 @@ async function talk(ctx, text, msg) {
   if (!chatEnabled) return findAndShow(ctx, text);
   const quoted = msg.reply_to_message?.text ? `(reactie op ${msg.reply_to_message.from?.is_bot ? 'jouw bericht' : `een bericht van ${msg.reply_to_message.from?.first_name || 'iemand'}`}: "${cut(msg.reply_to_message.text, 300)}")\n` : '';
   const hooks = {
-    showCards: async (cards) => { for (const m of cards) await sendView(ctx.chat, cardView(ctx.users, m)); },
+    showCards: async (cards) => { for (const m of await withLinks(cards)) await sendView(ctx.chat, cardView(ctx.users, m)); },
     startVote: (refs) => startVote(ctx.chat, refs),
     askVerdicts: async ({ type, id }) => askVerdicts(ctx.chat, ctx.users, await details(type, id)),
   };
@@ -333,10 +334,10 @@ export async function onGroupMessage(msg) {
       const kind = { tips: 'all', tip: 'all', nieuw: 'new' }[cmd] || 'cinema';
       const { results } = await whileTyping(chat.id, () => groupPicks(ctx.users, { kind, count: 6, mood: moods }));
       const title = { all: '✨ <b>Nieuw voor jullie samen</b>', new: `📺 <b>Nieuw op jullie diensten</b> – afgelopen ${FRESH_DAYS} dagen`, cinema: '🎟 <b>In de bioscoop, voor jullie samen</b>' }[kind];
-      return results.length ? sendView(chat.id, tipsView(ctx.users, results, title))
+      return results.length ? sendView(chat.id, tipsView(ctx.users, await withLinks(results), title))
         : send(chat.id, '🤔 Ik vind nu niets nieuws dat bij iedereen past en dat niemand al zag. Probeer /samen: daar kijk ik ook naar ouder werk en jullie watchlists.');
     }
-    case 'watchlist': case 'lijst': return sendView(chat.id, watchlistView(ctx.users));
+    case 'watchlist': case 'lijst': return sendView(chat.id, await watchlistView(ctx.users));
     case 'gezien': return arg ? findAndShow(ctx, arg.trim(), { seen: true }) : send(chat.id, 'Wat hebben jullie gezien? <code>/gezien Titel</code>');
     case 'zoek': return arg ? findAndShow(ctx, arg.trim()) : send(chat.id, 'Gebruik: <code>/zoek Titel</code>');
     case 'wanneer': return whenPoll(ctx);
@@ -426,7 +427,7 @@ export async function sendGroupTips(group) {
   if (users.length < 2) return false;
   const results = await groupDigest(users, db.groupTipped(group.chat_id));
   if (!results.length) return false;
-  await sendView(group.chat_id, tipsView(users, results, '💡 <b>Nieuw, en iets voor jullie allemaal</b>'));
+  await sendView(group.chat_id, tipsView(users, await withLinks(results), '💡 <b>Nieuw, en iets voor jullie allemaal</b>'));
   for (const m of results) db.markGroupTipped(group.chat_id, m);
   return true;
 }

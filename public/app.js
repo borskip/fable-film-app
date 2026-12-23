@@ -3,7 +3,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(
 const key = (m) => `${m.type}:${m.id}`;
 
 const state = {
-  watchlist: [], archive: [], hidden: [], telegram: { linked: false }, services: [], allServices: [], moods: [],
+  watchlist: [], archive: [], hidden: [], hiddenItems: [], telegram: { linked: false }, services: [], allServices: [], moods: [],
   results: [], error: null, code: null,
   tab: 'foryou', mode: 'feed', rtype: 'all', recent: false,
   feed: null, feedError: null, feedStale: false, profile: { count: 0, genres: [], people: [], themes: [] },
@@ -13,7 +13,8 @@ const state = {
   imp: { step: 'paste', text: '', fallback: 2, items: [], busy: false },
   groups: [], version: null,
   duo: { group: null, away: [], moods: [], type: 'all', len: 0, picks: null, shown: [], chosen: [], loading: false, error: null, overview: null, loaded: null },
-  chat: { enabled: false, version: 0 }, convo: { loaded: 0, messages: [], busy: false },
+  chat: { enabled: false, version: 0 }, done: new Set(), // kaarten waar je in deze sessie iets mee deed
+  info: null, convo: { loaded: 0, messages: [], busy: false },
 };
 
 async function api(method, path, body) {
@@ -23,12 +24,18 @@ async function api(method, path, body) {
   if (!res.ok) throw new Error(data.error || 'Er ging iets mis');
   return data;
 }
-function toast(text, error = false) {
+/** actions: [[tekst, functie]] – knoppen in de melding; die blijft dan wat langer staan. */
+function toast(text, error = false, actions = []) {
   const el = $('#toast');
   el.textContent = text;
+  for (const [label, run] of actions) {
+    const b = Object.assign(document.createElement('button'), { textContent: label, type: 'button' });
+    b.addEventListener('click', () => { el.className = ''; run().catch((err) => toast(err.message, true)); });
+    el.append(b);
+  }
   el.className = `show${error ? ' error' : ''}`;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (el.className = ''), 2600);
+  toast.timer = setTimeout(() => (el.className = ''), actions.length ? 8000 : 2600);
 }
 const serviceName = (k) => state.allServices.find((s) => s.key === k)?.name || k;
 const seen = (k) => state.archive.find((a) => key(a) === k);
@@ -39,7 +46,8 @@ const RATE = [[2, '❤️', 'Geweldig'], [1, '👍', 'Leuk'], [0, '😐', 'Oké 
 const ICON = { 2: '❤️', 1: '👍', 0: '😐', '-1': '👎' };
 function rateRow(m, ctx) {
   const a = seen(key(m));
-  const extra = ctx === 'rec' || ctx === 'pick' ? '<button class="text" data-act="hide" title="Niet meer tonen">✕ Niet voor mij</button>'
+  const extra = ['rec', 'pick', 'chat', 'info'].includes(ctx) && !a ? `${ctx === 'chat' || ctx === 'info' ? '<button class="text half" data-act="seen">👁 Gezien</button>' : ''}<button class="text ${ctx === 'chat' || ctx === 'info' ? 'half' : ''}" data-act="hide" title="Wegvegen; zegt niets over je smaak">✕ Geen zin in</button>`
+    : ctx === 'hid' ? `<button class="text ${m.kind === 'taste' ? 'active' : ''}" data-act="${m.kind === 'taste' ? 'skipkind' : 'tastekind'}" aria-pressed="${m.kind === 'taste'}" title="Telt mee in je smaak">🚫 Niet mijn smaak</button>`
     : ctx === 'cal' ? '<button class="text" data-act="skip" title="Overslaan">Niet gezien</button>'
     : ctx === 'arch' ? '' : a ? '' : '<button class="text" data-act="seen" title="Naar je archief, zonder oordeel">👁 Gezien, geen oordeel</button>';
   return `<div class="rate" title="Gezien? Geef je oordeel: de titel gaat naar je archief en je tips worden beter.">${RATE.map(([s, icon, label]) =>
@@ -49,7 +57,7 @@ function posterHtml(m, ctx) {
   const a = ctx !== 'arch' && seen(key(m));
   const where = m.services?.length ? `<div class="svc">${m.services.map((s) => `<span>${esc(serviceName(s))}</span>`).join('')}</div>`
     : m.available === false ? `<div class="svc"><span class="off">${m.elsewhere ? 'Elders te streamen' : 'Niet op je diensten'}</span></div>` : '';
-  return `<div class="poster">${m.type === 'tv' ? '📺' : '🎬'}
+  return `<div class="poster" data-info role="button" tabindex="0" aria-label="Meer over ${esc(m.title)}">${m.type === 'tv' ? '📺' : '🎬'}
       ${m.poster ? `<img loading="lazy" alt="" src="https://image.tmdb.org/t/p/w342${esc(m.poster)}">` : ''}
       <span class="badge type">${m.type === 'tv' ? 'Serie' : 'Film'}</span>
       ${ctx === 'arch' && m.score != null ? `<span class="badge rating">${ICON[m.score]}</span>` : a ? '<span class="badge rating seenmark">✓ Gezien</span>' : m.rating ? `<span class="badge rating">★ ${m.rating}</span>` : ''}
@@ -59,6 +67,7 @@ function mainButtons(m, ctx) {
   const item = state.watchlist.some((w) => key(w) === key(m));
   if (ctx === 'cal') return '';
   if (ctx === 'list') return '<button class="btn subtle" data-act="remove">Van lijst halen</button>';
+  if (ctx === 'hid') return '<button class="btn subtle" data-act="unhide">↩ Terugzetten</button>';
   if (ctx === 'arch') return `<button class="btn subtle" data-act="restore" title="Terug naar je watchlist">↩ Nog eens</button>
     <button class="btn icon" data-act="unarchive" title="Uit archief verwijderen" aria-label="Uit archief verwijderen">🗑</button>`;
   return `<button class="btn ${item ? 'on' : ''}" data-act="${item ? 'remove' : 'add'}">${item ? '✓ Op watchlist' : '+ Watchlist'}</button>`;
@@ -137,16 +146,17 @@ function renderForYou() {
   }
   $('#feed').innerHTML = html;
 }
-const AFILTERS = [['all', 'Alles'], ['2', '❤️ Geweldig'], ['1', '👍 Leuk'], ['0', '😐 Oké'], ['-1', '👎 Niks'], ['none', 'Zonder oordeel']];
+const AFILTERS = [['all', 'Alles'], ['2', '❤️ Geweldig'], ['1', '👍 Leuk'], ['0', '😐 Oké'], ['-1', '👎 Niks'], ['none', 'Zonder oordeel'], ['hidden', '✕ Weggeveegd']];
 function renderArchive() {
-  const count = (f) => state.archive.filter((a) => f === 'all' || (f === 'none' ? a.score == null : String(a.score) === f)).length;
+  const count = (f) => f === 'hidden' ? state.hiddenItems.length : state.archive.filter((a) => f === 'all' || (f === 'none' ? a.score == null : String(a.score) === f)).length;
   $('#afilters').innerHTML = AFILTERS.map(([f, label]) => `<button data-afilter="${f}" class="${state.afilter === f ? 'active' : ''}">${label} <small>${count(f)}</small></button>`).join('');
   const words = state.aquery.toLowerCase().split(/\s+/).filter(Boolean);
-  const items = state.archive.filter((a) => (state.afilter === 'all' || (state.afilter === 'none' ? a.score == null : String(a.score) === state.afilter))
+  const away = state.afilter === 'hidden';
+  const items = (away ? state.hiddenItems : state.archive).filter((a) => (away || state.afilter === 'all' || (state.afilter === 'none' ? a.score == null : String(a.score) === state.afilter))
     && words.every((w) => a.title.toLowerCase().includes(w)));
-  $('#asummary').textContent = state.archive.length ? `${state.archive.length} titel${state.archive.length === 1 ? '' : 's'} gezien. Dit archief voedt je tips: hoe vollediger, hoe beter ze passen.` : '';
-  $('#alist').innerHTML = items.length ? items.slice(0, state.alimit).map((m) => card(m, 'arch')).join('')
-    : empty('🗄', state.archive.length ? 'Niets gevonden in dit filter.' : 'Je archief is nog leeg. Geef een oordeel bij iets wat je gezien hebt, of <button class="link" data-import>importeer een lijst</button> met films en series.');
+  $('#asummary').textContent = away ? 'Deze krijg je niet als tip. “Geen zin in” zegt niets over je smaak en verloopt na een halfjaar; “niet mijn smaak” telt mee en blijft weg.' : state.archive.length ? `${state.archive.length} titel${state.archive.length === 1 ? '' : 's'} gezien. Dit archief voedt je tips: hoe vollediger, hoe beter ze passen.` : '';
+  $('#alist').innerHTML = items.length ? items.slice(0, state.alimit).map((m) => card(m, away ? 'hid' : 'arch')).join('')
+    : away ? empty('✕', state.aquery ? 'Niets gevonden.' : 'Je hebt nog niets weggeveegd.') : empty('🗄', state.archive.length ? 'Niets gevonden in dit filter.' : 'Je archief is nog leeg. Geef een oordeel bij iets wat je gezien hebt, of <button class="link" data-import>importeer een lijst</button> met films en series.');
   $('#amore').hidden = items.length <= state.alimit;
 }
 function render() {
@@ -235,10 +245,18 @@ async function loadDuo() {
 /** Andere keuze: opnieuw beginnen in plaats van doorbladeren. */
 const resetDuo = () => { duoSeq++; Object.assign(state.duo, { picks: null, shown: [], chosen: [], error: null, loading: false }); renderTogether(); };
 
+/** Kaarten in de chat. Doe je er iets mee (oordeel, gezien, wegvegen), dan verdwijnt de kaart en blijft er een korte regel staan. */
+function chatCards(cards) {
+  const handled = (x) => state.done.has(key(x)) || (!x.known && (!!seen(key(x)) || state.hidden.includes(key(x))));
+  const open = cards.filter((x) => !handled(x)), done = cards.filter(handled);
+  const mark = (x) => { const a = seen(key(x)); return a ? ICON[a.score] || '👁' : '✕'; };
+  return (open.length ? `<div class="rail chat-cards">${open.map((x) => card(x, 'chat')).join('')}</div>` : '')
+    + (done.length ? `<div class="handled">${done.map((x) => `<button data-info data-key="${key(x)}">${mark(x)} ${esc(x.title)}</button>`).join('')}</div>` : '');
+}
 function renderChat() {
   const c = state.convo;
   const bubble = (m) => `<div class="msg ${m.role}">${esc(m.text)}${m.via === 'telegram' ? '<span class="via">via Telegram</span>' : ''}</div>`
-    + (m.cards?.length ? `<div class="rail chat-cards">${m.cards.map((x) => card(x, 'rec')).join('')}</div>` : '');
+    + chatCards(m.cards || []);
   $('#chat-log').innerHTML = !state.chat.enabled ? empty('🔌', 'Chatten kan pas als er een sleutel voor een taalmodel in .env.local staat.')
     : c.messages.length || c.busy ? c.messages.map(bubble).join('') + (c.busy ? '<div class="msg assistant typing">aan het typen…</div>' : '')
     : empty('💬', 'Nog geen gesprek. Vraag gerust wat je vanavond moet kijken.');
@@ -420,12 +438,12 @@ async function runSearch() {
 
 async function act(button) {
   const el = button.closest('.card');
-  const k = el.dataset.key, ctx = el.dataset.ctx;
+  const k = el.dataset.key;
   const [type, id] = k.split(':');
   const ref = { type, id: +id };
   const a = button.dataset.act;
-  const dropCal = () => { if (ctx === 'cal' && state.cal) state.cal = state.cal.filter((m) => key(m) !== k); };
-  const dropPick = () => { if (ctx === 'pick' && state.tonight.picks) state.tonight.picks = state.tonight.picks.filter((m) => key(m) !== k); };
+  const dropCal = () => { if (state.cal) state.cal = state.cal.filter((m) => key(m) !== k); };
+  const dropPick = () => { if (state.tonight.picks) state.tonight.picks = state.tonight.picks.filter((m) => key(m) !== k); };
   if (a === 'skip') { dropCal(); return render(); }
   el.querySelectorAll('button').forEach((b) => (b.disabled = true));
   try {
@@ -437,14 +455,89 @@ async function act(button) {
       const clear = a === 'rate' && current?.score === score;
       dropCal(); dropPick();
       apply(await api('POST', '/archive', { ...ref, score: clear ? null : score }));
-      toast(clear ? 'Oordeel gewist' : current ? 'Oordeel aangepast' : a === 'seen' ? 'Naar je archief. Wat vond je ervan?' : 'Gearchiveerd, je tips worden hierop afgestemd');
+      if (!clear) { state.done.add(k); closeInfo(); }
+      toast(clear ? 'Oordeel gewist' : current ? 'Oordeel aangepast' : a === 'seen' ? 'Naar je archief, zonder oordeel' : 'Gearchiveerd, je tips worden hierop afgestemd');
     }
-    if (a === 'hide') { dropPick(); apply(await api('POST', '/hidden', ref)); toast('Die tonen we niet meer'); }
+    if (a === 'hide') {
+      const listed = state.watchlist.some((w) => key(w) === k);
+      dropPick(); dropCal(); apply(await api('POST', '/hidden', ref));
+      state.done.add(k); closeInfo();
+      toast('Weg.', false, [['🚫 Niet mijn smaak', async () => { apply(await api('POST', '/hidden', { ...ref, kind: 'taste' })); toast('Duidelijk: minder in deze hoek'); }],
+        ['↩ Ongedaan maken', async () => { apply(await api('DELETE', `/hidden/${type}/${id}`)); if (listed) apply(await api('POST', '/watchlist', ref)); state.done.delete(k); render(); toast('Teruggezet'); }]]);
+    }
+    if (a === 'unhide') { apply(await api('DELETE', `/hidden/${type}/${id}`)); state.done.delete(k); toast('Teruggezet: kan weer als tip langskomen'); }
+    if (a === 'tastekind' || a === 'skipkind') { apply(await api('POST', '/hidden', { ...ref, kind: a === 'tastekind' ? 'taste' : 'skip' })); toast(a === 'tastekind' ? 'Telt nu mee in je smaak' : 'Telt niet meer mee in je smaak'); }
     if (a === 'restore') { apply(await api('POST', `/archive/${type}/${id}/restore`)); toast('Terug op je watchlist'); }
     if (a === 'unarchive') { apply(await api('DELETE', `/archive/${type}/${id}`)); toast('Uit je archief gehaald'); }
   } catch (err) { toast(err.message, true); }
   render();
+  if ($('#info').open) renderInfo();
 }
+
+// --- infoscherm: tik op een poster ---
+const infoCache = new Map();
+function fetchInfo(k) {
+  if (!infoCache.has(k)) {
+    const job = api('GET', `/title/${k.replace(':', '/')}`);
+    infoCache.set(k, job);
+    job.catch(() => infoCache.delete(k));
+    if (infoCache.size > 60) infoCache.delete(infoCache.keys().next().value);
+  }
+  return infoCache.get(k);
+}
+/** Wat we al van een titel weten, zodat het scherm meteen iets laat zien. */
+const knownTitle = (k) => [state.feed?.flatMap((s) => s.items), state.tonight.picks, state.duo.picks, state.convo.messages.flatMap((m) => m.cards || []), state.results, state.cal, state.watchlist, state.archive, state.hiddenItems, state.duo.overview?.watchlist]
+  .flatMap((l) => l || []).filter((m) => key(m) === k).sort((a, b) => (b.overview || '').length - (a.overview || '').length)[0];
+async function openInfo(k) {
+  const known = knownTitle(k), [type, id] = k.split(':');
+  state.info = { key: k, data: { type, id: +id, title: '', ...known, genres: known?.genreNames || [] }, full: false, play: false, error: null };
+  renderInfo();
+  if (!$('#info').open) { $('#info').showModal(); history.pushState({ info: true }, ''); }
+  $('#info').scrollTop = 0;
+  try { const data = await fetchInfo(k); if (state.info?.key === k) Object.assign(state.info, { data, full: true }); } catch (err) { if (state.info?.key === k) state.info.error = err.message; }
+  if (state.info?.key === k) renderInfo();
+}
+const closeInfo = () => { if ($('#info').open) $('#info').close(); };
+$('#info').addEventListener('close', () => { state.info = null; $('#info-body').innerHTML = ''; if (history.state?.info) history.back(); });
+window.addEventListener('popstate', closeInfo); // de terugknop van je telefoon sluit het scherm
+function renderInfo() {
+  const i = state.info;
+  if (!i) return;
+  const m = i.data, img = (path, size) => `https://image.tmdb.org/t/p/${size}${esc(path)}`;
+  const facts = [m.year, m.runtime && `${m.runtime} min${m.type === 'tv' ? ' per afl.' : ''}`, m.seasons && `${m.seasons} seizoen${m.seasons === 1 ? '' : 'en'}`, m.rating && `★ ${m.rating}`].filter(Boolean).join(' · ');
+  const yt = m.trailer ? `https://www.youtube.com/watch?v=${esc(m.trailer.key)}` : `https://www.youtube.com/results?search_query=${encodeURIComponent(`${m.title} ${m.year || ''} trailer`)}`;
+  const names = (label, list) => (list?.length ? `<p><span>${label}</span> <b>${list.map(esc).join(', ')}</b></p>` : '');
+  const svc = (list) => list.map((k) => esc(serviceName(k))).join(', ');
+  const art = m.backdrop ? img(m.backdrop, 'w780') : m.poster ? img(m.poster, 'w500') : null;
+  $('#info-body').innerHTML = `<div class="hero">${i.play && m.trailer ? `<iframe src="https://www.youtube-nocookie.com/embed/${esc(m.trailer.key)}?autoplay=1&playsinline=1&rel=0" title="Trailer" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`
+      : `${art ? `<img alt="" src="${art}">` : ''}${m.trailer ? '<button class="play" data-play>▶ Trailer</button>' : ''}`}</div>
+    <article class="card info-card" data-key="${i.key}" data-ctx="info">
+      <h3>${esc(m.title || 'Laden…')}</h3>
+      <div class="year">${esc(facts)}${m.original && m.original !== m.title ? ` · ${esc(m.original)}` : ''}</div>
+      ${m.genres?.length ? `<div class="year">${m.genres.map(esc).join(', ')}</div>` : ''}
+      ${m.tagline ? `<p class="tagline">${esc(m.tagline)}</p>` : ''}
+      <p class="plot">${esc(m.overview || (i.full ? 'Geen Nederlandse beschrijving beschikbaar.' : ''))}</p>
+      <div class="actions">${mainButtons(m, 'info')}</div>${rateRow(m, 'info')}
+      ${i.full ? `<div class="facts">${names(m.type === 'tv' ? 'Bedacht door' : 'Regie', m.makers)}${names('Scenario', m.writers)}
+        ${m.services.length ? `<p><span>Te zien op</span> <b class="ok">${svc(m.services)}</b></p>` : ''}${m.others.length ? `<p><span>${m.services.length ? 'Ook op' : 'Niet op je diensten, wel op'}</span> ${svc(m.others)}</p>` : ''}</div>
+      ${m.shows.length ? `<div class="shows">${m.shows.map((x) => `<a ${/^https?:/.test(x.url || '') ? `href="${esc(x.url)}"` : ''} target="_blank" rel="noopener">🎟 ${esc(x.cinema)} ${new Date(x.at).toLocaleString('nl-NL', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</a>`).join('')}</div>` : ''}
+      ${m.cast.length ? `<h4>Cast</h4><div class="cast">${m.cast.map((c) => `<div><span class="face">${c.photo ? `<img loading="lazy" alt="" src="${img(c.photo, 'w185')}">` : esc(c.name[0])}</span><b>${esc(c.name)}</b><small>${esc(c.role)}</small></div>`).join('')}</div>` : ''}
+      <div class="links"><a href="${yt}" target="_blank" rel="noopener">${m.trailer ? 'Trailer op YouTube' : 'Zoek trailer op YouTube'}</a>${m.imdb ? `<a href="${esc(m.imdb)}" target="_blank" rel="noopener">IMDb</a>` : ''}</div>`
+      : i.error ? `<p class="year">⚠️ ${esc(i.error)}</p>` : '<div class="skeleton wide info-wait"></div>'}
+    </article>`;
+}
+$('#info').addEventListener('click', (e) => {
+  if (e.target === $('#info') || e.target.closest('[data-close]')) return closeInfo();
+  if (e.target.closest('[data-play]')) { state.info.play = true; return renderInfo(); }
+  const b = e.target.closest('[data-act]');
+  if (b) act(b);
+});
+const infoTarget = (e) => e.target.closest?.('[data-info]');
+const infoKey = (el) => el.dataset.key || el.closest('.card')?.dataset.key;
+$('main').addEventListener('click', (e) => { const el = infoTarget(e); if (el) openInfo(infoKey(el)); });
+$('main').addEventListener('keydown', (e) => { const el = infoTarget(e); if (el?.classList.contains('poster') && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openInfo(infoKey(el)); } });
+// Alvast ophalen zodra je vinger of muis op de poster komt: dat scheelt net het wachten.
+$('main').addEventListener('pointerdown', (e) => { const el = infoTarget(e); if (el) fetchInfo(infoKey(el)).catch(() => {}); });
 
 function showTab(tab) {
   state.tab = tab;

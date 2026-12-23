@@ -52,7 +52,8 @@ De website heeft hetzelfde op het tabblad **👥 Samen**. Inloggen gaat met de t
 - **Watchlist**: wat je nog wilt zien.
 - **Archief**: wat je gezien hebt, met je oordeel (❤️ geweldig, 👍 leuk, 👎 niks, of geen oordeel) en de datum. Geef je ergens een oordeel, dan verhuist de titel vanzelf van je watchlist naar je archief. Het archief is doorzoekbaar en te filteren, en het voedt je tips.
 - **Lijst importeren**: plak een lijst met titels (één per regel, eventueel met jaartal en een eigen oordeel zoals ❤️, sterren of `8/10`). De app zoekt de titels erbij en laat je het resultaat controleren voordat er iets wordt opgeslagen. In Telegram stuur je de lijst gewoon als bericht.
-- **✕ Niet voor mij**: verbergt een tip en telt licht mee als afkeur.
+- **✕ Geen zin in**: veegt een tip weg zonder gevolgen voor je smaak. Na een halfjaar mag hij nog eens langskomen, en in een groep blokkeert hij de film niet. Daarna kun je kiezen voor **🚫 Niet mijn smaak** (telt licht mee als afkeur en blijft weg) of **Ongedaan maken**. Alles staat in je archief onder *Weggeveegd*.
+- **Tik op een poster** voor trailer, regisseur, cast en waar de titel te zien is.
 
 ## Tips op jouw smaak
 
@@ -147,6 +148,7 @@ Start de echte server met een aparte database en speelt web-, bot-, chat- en gro
 | `src/telegram.js` | Versturen naar en ontvangen van Telegram (webhook of zelf ophalen) |
 | `src/auth.js` | Toegangscode en inloggen via Telegram |
 | `src/chat.js` | Gesprek met het taalmodel en de tools die het mag gebruiken |
+| `src/info.js` | Infoscherm (trailer, cast, makers) en links naar IMDb |
 | `src/claude.js` | Vertaling naar de API van Claude |
 | `src/notify.js` | Planner voor tips uit zichzelf |
 | `public/` | Website (zonder build-stap) |

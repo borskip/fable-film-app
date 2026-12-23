@@ -45,7 +45,9 @@ export const bookButton = (s) => {
   return { text: `🎟 ${String(s.cinema).replace(/\s+Nijmegen$/i, '')} ${when}${s.version ? ` ${s.version === 'OV' ? 'OV' : 'NL'}` : ''}`, url: s.url };
 };
 export const bookButtons = (m, limit = 3) => showsOf(m, limit).filter((x) => /^https?:/.test(x.url || '')).map(bookButton);
-export const tmdbUrl = (m) => `https://www.themoviedb.org/${m.type}/${m.id}`;
+/** Waar je meer over een titel leest: IMDb, of TMDb als we dat nummer niet hebben. */
+export const infoUrl = (m) => m.imdb || `https://www.themoviedb.org/${m.type}/${m.id}`;
+export const infoRow = (m) => [...(m.trailer ? [{ text: '▶️ Trailer', url: `https://www.youtube.com/watch?v=${m.trailer}` }] : []), { text: m.imdb ? 'ℹ️ IMDb' : 'ℹ️ Meer info', url: infoUrl(m) }];
 export const facts = (m) => [m.rating && `⭐ ${m.rating}`, m.runtime && `${m.runtime} min${m.type === 'tv' ? ' per afl.' : ''}`, m.services?.length ? m.services.map(serviceName).join(', ') : null].filter(Boolean).join(' · ');
 /** De poster als voorvertoning boven de tekst: het blijft een gewoon tekstbericht, dus knoppen en bewerken werken als altijd. */
 export function posterPreview(m) {

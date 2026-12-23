@@ -21,6 +21,8 @@ Zo werk je:
 - Laat concrete titels die je aanraadt of bespreekt ook zien met show_cards. Daar komen knoppen onder waarmee de gebruiker ze met één tik op de watchlist zet of als gezien markeert. Herhaal in je tekst dan niet nog eens alle details van die kaarten.
 - Vertelt iemand dat die iets gezien heeft, zoek de titel op en archiveer hem met mark_seen. Blijkt uit de woorden wat die ervan vond, geef dat oordeel dan mee; zo niet, archiveer zonder oordeel en vraag in één zin wat die ervan vond. Bij meerdere titels in één bericht doe je ze allemaal.
 - Twijfel je welke titel bedoeld wordt (remake, zelfde naam, film of serie), vraag het dan voordat je iets opslaat.
+- Weggeveegde titels: "geen zin in" zegt niets over de smaak, "niet mijn smaak" wel. Gebruik dismiss met about_taste alleen als de gebruiker laat blijken dat het genre, de maker of het soort film hem niet ligt; anders zonder.
+- Onder jouw kaarten zitten knoppen. Wat de gebruiker daarmee deed staat in de regel context; houd er rekening mee en stel die titels niet opnieuw voor.
 - Zeg na een wijziging kort wat je gedaan hebt. Beweer nooit dat iets is opgeslagen als de tool dat niet heeft bevestigd.
 - Waar iets te zien is weet je alleen uit de tools. Staat een titel niet op de eigen diensten, zeg dat er dan eerlijk bij.
 - Type en id van een titel komen altijd uit een tool, nooit uit je hoofd.
@@ -32,11 +34,12 @@ const GROUP = `Je zit nu in een GROEPSCHAT met een paar vrienden die samen films
 - Voor elk bericht staat wie het stuurt. De regel context noemt wie er in de groep zitten. Spreek mensen gewoon bij hun naam aan.
 - Wat jullie samen gaan kijken komt uit group_recommend: die houdt rekening met ieders smaak en laat weg wat iemand al zag. Noem waarom het voor de groep werkt, en eerlijk voor wie het minder is.
 - Moeten ze kiezen, start dan een stemming met start_vote (twee tot zes titels). Stuur daarnaast geen kaarten van dezelfde titels.
-- add_to_watchlist, mark_seen en not_for_me gelden alleen voor wie het bericht stuurt. Vul nooit een oordeel in voor iemand anders. Hebben ze samen iets gezien, gebruik dan ask_verdicts: iedereen tikt zijn eigen oordeel.
+- add_to_watchlist, mark_seen en dismiss gelden alleen voor wie het bericht stuurt. Vul nooit een oordeel in voor iemand anders. Hebben ze samen iets gezien, gebruik dan ask_verdicts: iedereen tikt zijn eigen oordeel.
 - Houd het kort: iedereen in de groep krijgt een melding. Eén korte alinea.`;
 
 const VERDICT = { geweldig: 2, leuk: 1, 'oké': 0, oke: 0, neutraal: 0, niks: -1, geen: null };
 const VERDICT_NAME = { 2: 'geweldig', 1: 'leuk', 0: 'oké', [-1]: 'niks' };
+const HIDE_NAME = { skip: 'geen zin in', taste: 'niet mijn smaak' };
 const ref = { type: { type: 'string', enum: ['movie', 'tv'] }, id: { type: 'integer' } };
 const obj = (properties, required = []) => ({ type: 'object', properties, required });
 const brief = (m) => ({ type: m.type, id: m.id, title: m.title, year: m.year, tmdb_rating: m.rating });
@@ -79,7 +82,7 @@ function toolsFor(user, hooks, touched) {
   const note = (m) => { if (m?.id) touched.set(`${m.type}:${m.id}`, m.title); return m; };
   const status = (type, id) => {
     const a = db.archived(user.id, type, id);
-    return a ? { in_archive: true, verdict: a.score == null ? 'geen oordeel' : VERDICT_NAME[a.score] } : { in_archive: false, on_watchlist: db.inWatchlist(user.id, type, id) };
+    return a ? { in_archive: true, verdict: a.score == null ? 'geen oordeel' : VERDICT_NAME[a.score] } : { in_archive: false, on_watchlist: db.inWatchlist(user.id, type, id), dismissed: HIDE_NAME[db.hiddenKind(user.id, type, id)] };
   };
   const tip = (m) => ({ ...brief(note(m)), released: m.released || undefined, genres: m.genreNames, runtime_minutes: m.runtime, on_services: m.services.map(serviceName), when: m.when || undefined,
     ...(m.shows?.length ? { showtimes: m.shows.map((x) => `${x.cinema} ${new Date(x.at).toLocaleString('nl-NL', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Amsterdam' })}${x.version ? ` (${x.version})` : ''}`) } : {}),
@@ -157,12 +160,14 @@ function toolsFor(user, hooks, touched) {
         return { ok: true, title: m.title, year: m.year, newly_archived: added, ...status(type, id) };
       }),
     tool('remove_from_archive', 'Haal een titel uit het archief (toch niet gezien, of per ongeluk toegevoegd).', obj(ref, ['type', 'id']), (input) => { const { type, id } = titleRef(input); return { ok: true, was_in_archive: db.unarchive(user.id, type, id) }; }),
-    tool('not_for_me', 'Markeer een titel als "niet voor mij": hij komt niet meer terug in tips en telt licht mee als afkeur. Alleen voor titels die de gebruiker niet gezien heeft en ook niet wil zien.', obj(ref, ['type', 'id']), async (input) => {
-      const { type, id } = titleRef(input);
-      const m = note(await details(type, id));
-      db.hideItem(user.id, m); db.removeItem(user.id, type, id);
-      return { ok: true, title: m.title };
-    }),
+    tool('dismiss', 'Veeg een titel weg die de gebruiker niet hoeft te zien (en niet gezien heeft): hij komt niet meer in de tips. about_taste true: ook omdat het zijn smaak niet is, dat telt dan mee in het smaakprofiel. Zonder: gewoon geen zin in, zonder gevolgen voor de smaak.',
+      obj({ ...ref, about_taste: { type: 'boolean' } }, ['type', 'id']), async (input) => {
+        const { type, id } = titleRef(input);
+        const m = note(await details(type, id)), kind = input.about_taste === true || input.about_taste === 'true' ? 'taste' : 'skip';
+        db.hideItem(user.id, m, kind); db.removeItem(user.id, type, id);
+        return { ok: true, title: m.title, dismissed: HIDE_NAME[kind] };
+      }),
+    tool('undo_dismiss', 'Haal een weggeveegde titel terug, zodat hij weer getipt kan worden.', obj(ref, ['type', 'id']), (input) => { const { type, id } = titleRef(input); return { ok: true, was_dismissed: db.unhideItem(user.id, type, id) }; }),
     tool('show_cards', 'Stuur kaarten naar de chat voor concrete titels (maximaal 4), elk met knoppen voor watchlist, gezien en niet-voor-mij. note is één korte zin waarom deze titel, in jouw woorden.',
       obj({ titles: { type: 'array', items: obj({ ...ref, note: { type: 'string' } }, ['type', 'id']) } }, ['titles']), async ({ titles }) => {
         const cards = [];
@@ -170,7 +175,8 @@ function toolsFor(user, hooks, touched) {
           const t = { ...titleRef(raw), note: typeof raw.note === 'string' ? raw.note : '' };
           const f = await full(t.type, t.id).catch(() => null);
           const m = note(await details(t.type, t.id));
-          cards.push({ ...m, reason: t.note || '', services: f ? servicesFor(f, db.getServices(db.userById(user.id))) : [], runtime: runtimeOf(f) });
+          cards.push({ ...m, reason: t.note || '', services: f ? servicesFor(f, db.getServices(db.userById(user.id))) : [], runtime: runtimeOf(f),
+            known: !!db.archived(user.id, m.type, m.id) || !!db.hiddenKind(user.id, m.type, m.id) || undefined }); // al bekend toen hij getoond werd: dan niet meteen weer weghalen
         }
         await hooks.showCards(cards);
         return { ok: true, shown: cards.map((c) => c.title) };
@@ -181,11 +187,22 @@ function toolsFor(user, hooks, touched) {
   return { note, tool, tools };
 }
 
+/** Wat de gebruiker met de knoppen deed onder kaarten uit dit gesprek; zonder dit ziet het taalmodel dat niet. */
+function cardNews(user) {
+  const cards = new Map(db.getChat(user.id).flatMap((m) => m.cards || []).filter((c) => !c.known).map((c) => [`${c.type}:${c.id}`, c]));
+  const hidden = new Map(db.getHidden(user.id).map((x) => [`${x.type}:${x.id}`, HIDE_NAME[x.kind]]));
+  const news = [...cards].map(([k, c]) => {
+    const a = db.archived(user.id, c.type, c.id);
+    const what = a ? `gezien, ${a.score == null ? 'geen oordeel' : VERDICT_NAME[a.score]}` : hidden.get(k) || (db.inWatchlist(user.id, c.type, c.id) ? 'op de watchlist' : null);
+    return what && `${c.title}: ${what}`;
+  }).filter(Boolean);
+  return news.length ? `; stand van de kaarten uit dit gesprek: ${news.slice(-15).join('; ')}` : '';
+}
 function contextLine(user, via = 'telegram', group = null) {
   const now = new Intl.DateTimeFormat('nl-NL', { timeZone: TIP_TIMEZONE, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date());
   if (group) return `[context van de app: het is ${now}; groepschat "${group.title || 'zonder naam'}"; leden: ${group.users.map((u) => db.nameOf(u)).join(', ')}; diensten samen: ${groupServices(group.users).map(serviceName).join(', ') || 'geen gekozen'}; dit bericht is van ${db.nameOf(user)}]`;
   const fresh = db.userById(user.id) || user;
-  return `[context van de app: het is ${now}; gesprek via ${via === 'web' ? 'de website' : 'Telegram'}; diensten: ${db.getServices(fresh).map(serviceName).join(', ') || 'geen gekozen'}; watchlist: ${db.getWatchlist(user.id).length} titels; archief: ${db.getArchive(user.id).length} gezien, waarvan ${db.getRatings(user.id).length} beoordeeld]`;
+  return `[context van de app: het is ${now}; gesprek via ${via === 'web' ? 'de website' : 'Telegram'}; diensten: ${db.getServices(fresh).map(serviceName).join(', ') || 'geen gekozen'}; watchlist: ${db.getWatchlist(user.id).length} titels; archief: ${db.getArchive(user.id).length} gezien, waarvan ${db.getRatings(user.id).length} beoordeeld${cardNews(user)}]`;
 }
 
 export const chatEnabled = LLM.enabled;
@@ -275,7 +292,7 @@ export const transcript = (user) => db.getChat(user.id).map((m) => ({ role: m.ro
 const REFS = /\n\[titels uit deze beurt: [^\]]*\]$/;
 const stripRefs = (s) => String(s || '').replace(REFS, '');
 /** Wat van een kaart bewaard wordt om hem later op de website opnieuw te tonen. */
-const keepCard = (m) => ({ type: m.type, id: m.id, title: m.title, year: m.year, poster: m.poster, rating: m.rating, reason: m.reason, services: m.services || [], runtime: m.runtime || null, overview: (m.overview || '').slice(0, 300), cinema: m.cinema || undefined });
+const keepCard = (m) => ({ type: m.type, id: m.id, title: m.title, year: m.year, poster: m.poster, rating: m.rating, reason: m.reason, services: m.services || [], runtime: m.runtime || null, overview: (m.overview || '').slice(0, 300), cinema: m.cinema || undefined, known: m.known });
 
 async function turn(user, text, hooks, { via, group = null }) {
   const history = group ? db.getGroupChat(group.chatId) : db.getChat(user.id);

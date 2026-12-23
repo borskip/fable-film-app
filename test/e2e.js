@@ -324,8 +324,33 @@ try {
     const second = last('sendMessage');
     assert.ok(!buttons(second).some((b) => b.callback_data === `h:${tipKey}`), 'niet twee keer dezelfde tip');
     await press({ id: 802, reply_markup: tip.reply_markup }, `h:${tipKey}`);
-    assert.match(last('answerCallbackQuery').text, /tip ik niet meer/);
+    assert.match(last('answerCallbackQuery').text, /niets over je smaak/);
     assert.ok((await getState()).hidden.includes(tipKey));
+  });
+
+  await step('wegvegen: los van je smaak, "niet mijn smaak" telt mee, ongedaan maken; infoscherm', async () => {
+    const weight = async () => { const out = execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', `import * as db from './src/db.js'; import { digest } from './src/recommend.js'; console.log(JSON.stringify(db.getHidden(db.userByChat(${CHAT}).id).map((x) => [x.id, x.kind])));`], { env, encoding: 'utf8' }); return Object.fromEntries(JSON.parse(out)); };
+    const { data: s } = await web('POST', '/api/hidden', { type: 'movie', id: 949 });
+    assert.equal(s.hiddenItems.find((x) => x.id === 949).kind, 'skip');
+    assert.equal((await web('POST', '/api/hidden', { type: 'movie', id: 949, kind: 'raar' })).status, 400);
+    assert.equal((await web('POST', '/api/hidden', { type: 'movie', id: 949, kind: 'taste' })).data.hiddenItems.find((x) => x.id === 949).kind, 'taste');
+    await web('DELETE', '/api/hidden/movie/949');
+    await web('POST', '/api/watchlist', { type: 'movie', id: 872585 });
+    const kb = { inline_keyboard: [[{ text: '✅ Watchlist', callback_data: 't:movie:872585' }, { text: '✕ Geen zin in', callback_data: 'h:movie:872585' }], [{ text: '▶️ Trailer', url: 'https://x.nl' }]] };
+    await press({ id: 803, reply_markup: kb }, 'h:movie:872585');
+    let edit = last('editMessageReplyMarkup');
+    assert.deepEqual(buttons(edit).map((b) => b.callback_data || 'link'), ['x:movie:872585:sw', 'x:movie:872585:uw', 'link']);
+    await press({ id: 803, reply_markup: edit.reply_markup }, 'x:movie:872585:sw');
+    assert.equal((await weight())[872585], 'taste');
+    edit = last('editMessageReplyMarkup');
+    await press({ id: 803, reply_markup: edit.reply_markup }, 'x:movie:872585:uw');
+    assert.match(buttons(last('editMessageReplyMarkup'))[0].text, /^✅ Watchlist/, 'terug, ook op de watchlist');
+    assert.ok(!(872585 in await weight()));
+    await web('DELETE', '/api/watchlist/movie/872585');
+    const i = (await web('GET', '/api/title/movie/27205')).data;
+    assert.deepEqual([i.makers, i.trailer.key, i.imdb, i.cast[0].name, i.services], [['Christopher Nolan'], 'trailer1234', 'https://www.imdb.com/title/tt1027205/', 'Acteur Een', ['netflix']]);
+    assert.equal((await web('GET', '/api/title/persoon/1')).status, 400);
+    await web('POST', '/api/hidden', { type: 'movie', id: 872585 }); // de volgende stappen gaan ervan uit dat hij weg is
   });
 
   await step('bot: lijst sturen importeert naar het archief', async () => {
@@ -493,6 +518,11 @@ try {
     aiHits.length = 0; ai.script = [aiText('Oké.')];
     await say('leuk');
     assert.ok(aiHits[0].messages.some((m) => /Ga naar Oppenheimer!/.test(m.content || '')), 'Telegram weet wat er op de website gezegd is');
+    await web('POST', '/api/hidden', { type: 'movie', id: 872585 });
+    aiHits.length = 0; ai.script = [aiText('Snap ik.')];
+    await web('POST', '/api/chat', { text: 'iets anders dan' });
+    assert.match(aiHits[0].messages.at(-1).content, /stand van de kaarten uit dit gesprek: Oppenheimer: geen zin in\]/, 'het taalmodel ziet wat je met de knoppen deed');
+    await web('DELETE', '/api/hidden/movie/872585');
     assert.equal((await web('POST', '/api/chat', { text: '  ' })).status, 400);
     assert.deepEqual((await web('DELETE', '/api/chat')).data.messages, []);
   });

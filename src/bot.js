@@ -5,9 +5,10 @@ import { search, details } from './tmdb.js';
 import { recommend, tonight, nextTip, digest, MOODS, FRESH_DAYS, parseMoods, moodLabel } from './recommend.js';
 import { preview, commit } from './import.js';
 import { chat, chatEnabled, announce } from './chat.js';
+import { withLinks } from './info.js';
 import { isMember, isAccessCode, tooManyTries, missed } from './auth.js';
 import { onGroupMessage, onGroupCallback, onGroupMembership, GROUP_COMMANDS } from './group.js';
-import { tg, send, sendView, sendPlain, whileTyping, typing, esc, cut, icon, label, facts as factsOf, showsOf, bookButton, bookButtons, timeOf, tmdbUrl, posterPreview, SCORES, VERDICT_ICON, NOTIFY_LABEL, botUsername, ignoreUnchanged } from './telegram.js';
+import { tg, send, sendView, sendPlain, whileTyping, typing, esc, cut, icon, label, facts as factsOf, showsOf, bookButton, bookButtons, timeOf, infoRow, posterPreview, SCORES, VERDICT_ICON, NOTIFY_LABEL, botUsername, ignoreUnchanged } from './telegram.js';
 
 const help = () => `${chatEnabled
   ? 'Praat gewoon tegen me: <i>“iets spannends voor vanavond, niet te lang”</i>, <i>“gisteren Dune gezien, geweldig”</i> of <i>“is The Bear iets voor mij?”</i>. Ik ken je smaak, je watchlist en je archief.'
@@ -67,17 +68,18 @@ function archiveView(user, query) {
   const more = hits.length > 20 ? `\n…en nog ${hits.length - 20}. Zoek met <code>/archief titel</code> of kijk op de website.` : '';
   return { text: `${head}\n\n${words.length ? `Gevonden voor <b>${esc(query)}</b>:` : 'Laatst toegevoegd:'}\n${lines.join('\n')}${more}` };
 }
+const actionRow = (user, k) => { const [type, id] = k.split(':'); return [{ text: `${db.inWatchlist(user.id, type, Number(id)) ? '✅' : '➕'} Watchlist`, callback_data: `t:${k}` }, { text: '👁 Gezien', callback_data: `a:${k}` }, { text: '✕ Geen zin in', callback_data: `h:${k}` }]; };
 /** Eén titel als kaart met knoppen. extraRow: extra knoppenrij (bijvoorbeeld "andere tip"). */
 function cardView(user, m, extraRow) {
   const facts = factsOf(m);
   const shows = m.shows?.length ? `🎟 ${m.shows.map((s) => `${esc(s.cinema)} ${timeOf(s.at)}${s.version ? ` (${esc(s.version)})` : ''}`).join(' · ')}` : null;
   const text = [`${icon(m.type)} <b>${esc(label(m))}</b>`, facts && esc(facts), m.when && `📅 ${esc(m.when)}`, shows, m.reason && `<i>${esc(m.reason)}</i>`, m.overview && `\n${esc(cut(m.overview, 320))}`].filter(Boolean).join('\n');
   const k = `${m.type}:${m.id}`;
-  const rows = [[{ text: `${db.inWatchlist(user.id, m.type, m.id) ? '✅' : '➕'} Watchlist`, callback_data: `t:${k}` }, { text: '👁 Gezien', callback_data: `a:${k}` }, { text: '✕ Niet voor mij', callback_data: `h:${k}` }]];
+  const rows = [actionRow(user, k)];
   const book = bookButtons(m);
   if (book.length) rows.push(book);
   if (extraRow) rows.push(extraRow);
-  rows.push([{ text: 'ℹ️ Meer info en trailer', url: tmdbUrl(m) }]);
+  rows.push(infoRow(m));
   return { text, reply_markup: { inline_keyboard: rows }, ...posterPreview(m) };
 }
 const TIP_TITLE = { all: '✨ <b>Nieuw voor jou</b> – op je diensten en in de bios', new: `📺 <b>Nieuw op je diensten</b> – afgelopen ${FRESH_DAYS} dagen`, cinema: '🎟 <b>In de bioscoop</b> – Pathé, Vue en LUX' };
@@ -171,7 +173,7 @@ async function sendTonight(chat, user, mood, page = 1) {
     : bios ? '🤔 Ik vind nu niets in de bioscoop dat bij je past. Probeer minder of andere stemmingen.'
     : `🤔 Daar vind ik nu niets voor dat de afgelopen ${FRESH_DAYS} dagen op je diensten kwam of op je watchlist staat. Probeer minder of andere stemmingen.`, { reply_markup: { inline_keyboard: [[{ text: '🎭 Andere stemming', callback_data: `v:${moods.join(',')}` }]] } });
   await send(chat, `🍿 <b>${esc(moodLabel(moods))}</b> – ${page > 1 ? 'nog drie' : bios ? 'hier zou ik heen gaan' : 'dit zou ik vanavond kijken'}:`);
-  for (const m of picks) await sendView(chat, cardView(user, m));
+  for (const m of await withLinks(picks)) await sendView(chat, cardView(user, m));
   if (picks.length === 3 && page < 4) await send(chat, 'Niets voor nu?', { reply_markup: { inline_keyboard: [[{ text: '🔄 Andere drie', callback_data: `m:${moods.join(',')}:${page + 1}` }, { text: '🎭 Andere stemming', callback_data: `v:${moods.join(',')}` }]] } });
 }
 /** Stuurt één tip die nog niet eerder is getipt. scheduled = uit zichzelf verstuurd door de planner. */
@@ -194,7 +196,7 @@ export async function sendTip(user, { scheduled = false } = {}) {
     return false;
   }
   db.markTipped(user.id, m);
-  const view = cardView(user, m, [{ text: '🎲 Andere tip', callback_data: 'n:x' }]);
+  const view = cardView(user, (await withLinks([m]))[0], [{ text: '🎲 Andere tip', callback_data: 'n:x' }]);
   await sendView(chat, { ...view, text: `💡 <b>Tip</b>\n\n${view.text}` });
   return true;
 }
@@ -209,7 +211,7 @@ async function sendDigest(user) {
   const intro = await announce(user, results, profile);
   if (intro) await sendPlain(user.telegram_chat_id, intro);
   else await send(user.telegram_chat_id, `💡 <b>Nieuw en echt iets voor jou</b>`);
-  for (const m of results) await sendView(user.telegram_chat_id, cardView(user, m));
+  for (const m of await withLinks(results)) await sendView(user.telegram_chat_id, cardView(user, m));
   await send(user.telegram_chat_id, '<i>Minder of vaker? /meldingen</i>', { disable_notification: true });
   return true;
 }
@@ -309,7 +311,7 @@ async function onMessage(msg) {
   }
 }
 const chat_ = (user, text, chatId) => chat(user, text, {
-  showCards: async (cards) => { for (const m of cards) await sendView(chatId, cardView(user, m)); },
+  showCards: async (cards) => { for (const m of await withLinks(cards)) await sendView(chatId, cardView(user, m)); },
 });
 
 async function onCallback(cb, answer) {
@@ -383,11 +385,21 @@ async function onCallback(cb, answer) {
   } else if (action === 'r') {
     toast = db.removeItem(user.id, type, id) ? '🗑 Verwijderd' : 'Stond al niet meer op je lijst';
     await edit(watchlistView(user));
-  } else if (action === 'h') { // niet voor mij
-    const m = await details(type, id);
-    db.hideItem(user.id, m); db.removeItem(user.id, type, id);
-    toast = 'Die tip ik niet meer';
-    await refreshButtons();
+  } else if (action === 'h' || action === 'x') { // wegvegen; daarna desgewenst "niet mijn smaak" (x:…:s) of ongedaan maken (x:…:u, met w als hij op de watchlist stond)
+    const m = await details(type, id), k = `${type}:${id}`;
+    let row;
+    if (action === 'x' && a3?.startsWith('u')) {
+      db.unhideItem(user.id, type, id);
+      if (a3 === 'uw') db.addItem(user.id, m);
+      row = actionRow(user, k); toast = 'Teruggezet';
+    } else {
+      const listed = action === 'h' ? db.removeItem(user.id, type, id) : a3 === 'sw', undo = { text: '↩️ Ongedaan maken', callback_data: `x:${k}:u${listed ? 'w' : ''}` };
+      db.hideItem(user.id, m, action === 'x' ? 'taste' : 'skip');
+      row = action === 'x' ? [undo] : [{ text: '🚫 Niet mijn smaak', callback_data: `x:${k}:s${listed ? 'w' : ''}` }, undo];
+      toast = action === 'x' ? 'Duidelijk: ik tip minder in deze hoek' : 'Weg. Dit zegt niets over je smaak';
+    }
+    const mine = (b) => /^[hx]:/.test(b.callback_data || '') && b.callback_data.split(':').slice(1, 3).join(':') === k;
+    await tg('editMessageReplyMarkup', { chat_id: chat, message_id: cb.message.message_id, reply_markup: { inline_keyboard: rows.map((r) => (r.some(mine) ? row : r)) } }).catch(ignoreUnchanged);
   } else if (action === 'q') { // "nog niet" op de gezien-vraag
     toast = 'Prima, hij blijft op je watchlist';
     await edit({ text: `⏳ <b>${esc(cb.message.text?.match(/zette \S+ (.+?) op je/)?.[1] || 'Die titel')}</b> blijft op je watchlist.` });

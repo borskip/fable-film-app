@@ -10,6 +10,7 @@ import { startVote } from './src/group.js';
 import { botUsername, startReceiving, stopPolling } from './src/telegram.js';
 import { isMember, isAccessCode, telegramUser, tooManyTries, missed, safeEqual } from './src/auth.js';
 import { feed, tonight, calibrate, groupPicks, groupWatchlist, groupTaste, groupServices, MOODS } from './src/recommend.js';
+import { titleInfo } from './src/info.js';
 import { preview, commit } from './src/import.js';
 import { chat, chatEnabled, transcript } from './src/chat.js';
 import { startScheduler } from './src/notify.js';
@@ -74,6 +75,7 @@ const state = async (user) => ({
   watchlist: db.getWatchlist(user.id),
   archive: db.getArchive(user.id),
   hidden: db.getHidden(user.id).map((m) => `${m.type}:${m.id}`),
+  hiddenItems: db.getHidden(user.id),
   telegram: { linked: user.telegram_chat_id != null, name: user.telegram_name, bot: await botUsername(), notify: db.getNotify(user), chat: chatEnabled },
   chat: { enabled: chatEnabled, version: db.chatVersion(user.id) },
   services: db.getServices(user),
@@ -212,10 +214,12 @@ async function api(req, res, url) {
     db.archiveItem(user.id, await details(type, id), body.score, 'web');
     return json(res, 200, await state(user));
   }
-  if (route === 'POST /hidden') { // niet voor mij: komt niet meer terug in tips
+  if (route === 'POST /hidden') { // wegvegen. kind: 'skip' (geen zin in, standaard) of 'taste' (niet mijn smaak)
     const body = await readJson(req);
     const [type, id] = mediaRef(body.type, body.id);
-    db.hideItem(user.id, await details(type, id)); db.removeItem(user.id, type, id);
+    const kind = body.kind ?? 'skip';
+    if (!db.HIDE_KINDS.includes(kind)) throw new HttpError(400, 'Onbekende keuze');
+    db.hideItem(user.id, await details(type, id), kind); db.removeItem(user.id, type, id);
     return json(res, 200, await state(user));
   }
   if (route === 'PUT /services') {
@@ -237,6 +241,8 @@ async function api(req, res, url) {
     const maxRuntime = Number.isInteger(body.maxRuntime) && body.maxRuntime > 0 ? body.maxRuntime : null;
     return json(res, 200, await tonight(user, { mood: Array.isArray(body.moods) ? body.moods.map(String).slice(0, 10) : String(body.mood || 'verras'), type: String(body.type || 'all'), maxRuntime, exclude }));
   }
+  const info = /^\/title\/(\w+)\/(\d+)$/.exec(path);
+  if (info && req.method === 'GET') return json(res, 200, await titleInfo(user, ...mediaRef(info[1], info[2])));
   if (route === 'GET /calibrate') return json(res, 200, { results: await calibrate(user) });
   if (route === 'POST /import/preview') {
     const { text } = await readJson(req);
@@ -278,7 +284,7 @@ async function serveStatic(req, res, url) {
   if (!file.startsWith(PUBLIC + sep)) throw new HttpError(403, 'Geen toegang');
   const data = await readFile(file).catch(() => { throw new HttpError(404, 'Niet gevonden'); });
   res.writeHead(200, { 'content-type': MIME[extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
-    'content-security-policy': "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://image.tmdb.org; frame-ancestors 'self' https://web.telegram.org" });
+    'content-security-policy': "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://image.tmdb.org; frame-src https://www.youtube-nocookie.com; frame-ancestors 'self' https://web.telegram.org" });
   res.end(req.method === 'HEAD' ? undefined : data);
 }
 
