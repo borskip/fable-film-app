@@ -23,7 +23,7 @@ primary_region = "fra"
 
   [[http_service.checks]]
     method = "GET"
-    path = "/"
+    path = "/api/health"
     interval = "30s"
     timeout = "5s"
     grace_period = "15s"

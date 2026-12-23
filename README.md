@@ -8,14 +8,44 @@ Vereist Node.js 22.13 of nieuwer. Er zijn geen npm-dependencies.
 
 ```bash
 cp .env.example .env.local   # vul de sleutels in
+npm run check                # controleert of alles klopt
 npm start                    # http://localhost:3000
 ```
 
-- **TMDb-key**: gratis via <https://www.themoviedb.org/settings/api> (v3-key of v4 Read Access Token).
-- **Telegram-token**: maak een bot bij [@BotFather](https://t.me/BotFather).
-- **Taalmodel** (om vrij te chatten met de bot): een sleutel van een aanbieder met een gratis laag. Vul er één in: `GROQ_API_KEY` ([Groq](https://console.groq.com/keys), aanrader), `GEMINI_API_KEY` ([Google AI Studio](https://aistudio.google.com/apikey)) of `OPENROUTER_API_KEY` ([OpenRouter](https://openrouter.ai/keys)). Gratis lagen hebben een limiet per minuut en per dag, en sommige aanbieders mogen gratis verkeer gebruiken om hun modellen te verbeteren.
+- **`TMDB_API_KEY`**: gratis via <https://www.themoviedb.org/settings/api> (v3-key of v4 Read Access Token).
+- **`TELEGRAM_BOT_TOKEN`**: maak een bot bij [@BotFather](https://t.me/BotFather) met `/newbot`.
+- **`ACCESS_CODE`**: verzin er een voor jou en je vrienden. Anders kan iedereen die de bot vindt hem gebruiken, op jouw sleutels.
+- **Taalmodel** (om vrij te chatten, optioneel): `GROQ_API_KEY` ([Groq](https://console.groq.com/keys), aanrader), `GEMINI_API_KEY` ([Google AI Studio](https://aistudio.google.com/apikey)) of `OPENROUTER_API_KEY` ([OpenRouter](https://openrouter.ai/keys)). Vul er gerust meer in: bereikt de eerste zijn gratis limiet, dan springt de volgende in. Sommige aanbieders mogen gratis verkeer gebruiken om hun modellen te verbeteren.
 
-Zonder TMDb-key werkt zoeken niet; zonder Telegram-token werkt alleen de website; zonder sleutel voor een taalmodel werkt de bot met commando's en knoppen, maar kun je er niet vrij mee chatten.
+De bot werkt meteen, ook op je eigen computer: zonder publiek adres haalt de app de berichten zelf op.
+
+## Met z'n drieën aan de slag
+
+1. **Jij**: stuur de bot de toegangscode en daarna `/uitnodigen`. Stuur de link door aan je vrienden.
+2. **Iedereen, privé**: plak een lijstje met films en series die je goed vond (één per regel). Zo leert de bot je smaak.
+3. **Groep**: stuur `/groep` en zet de bot in jullie groepschat. Iedereen tikt daar op **✋ Ik doe mee**.
+4. Typ in de groep `/samen`.
+
+Wie in de groep zit heeft de toegangscode niet nodig.
+
+| In de groep | Wat er gebeurt |
+| --- | --- |
+| `/samen` | Vink aan wie meekijkt en waar jullie zin in hebben. De bot zoekt titels die bij iedereen passen en die niemand al zag, en jullie stemmen met 👍 en 👎. Wil iedereen dezelfde, dan is dat meteen de winnaar |
+| `/stem Dune, Heat, Paddington` | Stemmen over eigen titels; zonder titels over jullie watchlists |
+| `/tips`, `/nieuw`, `/bios` | Wat nieuw is of draait en bij jullie allemaal past |
+| `/watchlist` | Jullie watchlists samen, met wie wat wil zien |
+| `/gezien Titel` | Iedereen tikt zijn eigen oordeel |
+| `/wanneer` | Poll: welke avond kan iedereen? |
+| `/smaak` | Waar zijn jullie het over eens, en waarover niet |
+| `/vraag …` | Praten met de bot; kan ook door op een bericht van de bot te antwoorden, of met @naam |
+| `/meldingen` | Tips uit zichzelf in de groep: uit, vrijdag (standaard) of elke avond |
+
+- Iedereen houdt zijn **eigen** watchlist, archief en smaak. Een knop geldt altijd voor wie hem indrukt. In de groep is wel te zien wie een titel wil zien, gezien heeft en wat die ervan vond; privégesprekken komen niet in de groep.
+- De bot zwijgt in de groep, tenzij jullie hem aanspreken. De dag na een stemming vraagt hij één keer hoe de film was.
+- Telegram geeft een bot in een groep standaard alleen commando's, knoppen en antwoorden door. Werkt **@naam** niet: @BotFather → `/setprivacy` → Disable, en voeg de bot daarna opnieuw toe aan de groep.
+- Hoe titels voor een groep scoren staat onderaan `src/recommend.js`: het gemiddelde, met extra gewicht voor wie er het minst mee heeft.
+
+De website heeft hetzelfde op het tabblad **👥 Samen**. Inloggen gaat met de toegangscode, of zonder wachtwoord: stuur `/web` naar de bot. Dat werkt op zoveel apparaten als je wilt.
 
 ## Watchlist en archief
 
@@ -49,28 +79,28 @@ De tips worden volledig door de app zelf berekend, zonder taalmodel. De logica s
 
 ## Telegram-bot
 
-De bot ontvangt berichten via een webhook, dus de server moet publiek bereikbaar zijn over https.
+### Laten draaien
 
-```bash
-npm run webhook -- https://jouw-domein   # in een Codespace mag de URL weg: die wordt zelf afgeleid
-npm run webhook -- delete                # webhook weer verwijderen
-```
+De app moet aan blijven staan om te antwoorden en uit zichzelf tips te sturen.
 
-In een Codespace moet poort 3000 op **Public** staan, anders kan Telegram er niet bij. Draai `npm run webhook` opnieuw nadat je het bot-token hebt vervangen.
+**Thuis** (NAS, Raspberry Pi, oude laptop): `docker compose up -d`, of gewoon `npm start`. Er hoeft geen poort open; de website werkt dan alleen in je eigen netwerk. Laat maar één exemplaar met hetzelfde bot-token draaien.
+
+**Online**: zet `PUBLIC_URL` op het https-adres. De app stelt de webhook dan zelf in, en de website opent ook binnen Telegram, meteen ingelogd. Had je eerder zelf een webhook ingesteld en draai je nu thuis, zet dan `TELEGRAM_MODE=polling`.
 
 ### Live zetten op Fly.io
 
-De app moet blijven draaien (webhook, dagelijkse JustWatch-ronde, tips uit zichzelf) en heeft een vaste schijf nodig voor de database. `Dockerfile` en `fly.toml` staan klaar: één machine in Amsterdam die niet in slaap valt, met een volume op `/data`.
+De app moet blijven draaien (webhook, dagelijkse JustWatch-ronde, tips uit zichzelf) en heeft een vaste schijf nodig voor de database. `Dockerfile` en `fly.toml` staan klaar: één machine die niet in slaap valt, met een volume op `/data`.
 
 ```bash
 fly launch --copy-config --no-deploy              # kies zo nodig een andere app-naam
 fly volumes create data --region fra --size 1     # 1 GB voor data/app.db
-fly secrets set TMDB_API_KEY=... TELEGRAM_BOT_TOKEN=... GEMINI_API_KEY=...
+fly secrets set TMDB_API_KEY=... TELEGRAM_BOT_TOKEN=... ACCESS_CODE=... GROQ_API_KEY=...
 fly deploy --ha=false                             # één machine: de database is één bestand
-npm run webhook -- https://<app>.fly.dev          # lokaal, met hetzelfde bot-token in .env.local
 ```
 
-Een bot heeft maar één webhook: na de laatste stap komen berichten bij Fly aan en niet meer in je Codespace.
+De webhook stelt de app zelf in. Berichten komen daarna bij Fly aan en niet meer op je eigen computer.
+
+### In de privéchat
 
 Koppelen: klik op de website op **Telegram**, genereer een code en stuur `/koppel CODE` naar de bot. Watchlist en archief uit de chat worden samengevoegd met je webaccount.
 
@@ -85,6 +115,8 @@ Koppelen: klik op de website op **Telegram**, genereer een code en stuur `/koppe
 | `/watchlist`, `/archief [titel]` | Je lijsten bekijken en bijwerken |
 | `/gezien Titel`, `/zoek Titel` | Archiveren of opzoeken zonder taalmodel |
 | `/meldingen` | Uit, elke vrijdag (17:00) of elke avond (19:00): dan kijkt de bot wat er nieuw is en in de bios draait, en stuurt alleen als er iets echt bij je past een persoonlijk bericht (geschreven door het taalmodel) met kaarten |
+| `/groep`, `/uitnodigen` | De bot in een groep zetten; de link voor je vrienden |
+| `/web` | De website openen, meteen ingelogd |
 | `/reset` | Het gesprek opnieuw beginnen |
 
 **Chatten kan ook op de website** (tabblad 💬 Chat). Website en Telegram delen één gesprek: wat je op de een zegt, weet de bot op de ander, en een melding uit zichzelf staat er ook in, zodat "zet die eerste op mijn lijst" gewoon werkt.
@@ -97,7 +129,7 @@ Tips uit zichzelf worden alleen verstuurd zolang de server draait. Van een gespr
 npm test
 ```
 
-Start de echte server met een aparte database (`data/e2e.db`) en speelt web-, bot- en chatscenario's af. TMDb, Telegram en het taalmodel worden lokaal nagebootst: er gaan geen echte berichten uit en het kost niets.
+Start de echte server met een aparte database en speelt web-, bot-, chat- en groepsscenario's af. TMDb, Telegram en het taalmodel worden lokaal nagebootst: er gaan geen echte berichten uit en het kost niets.
 
 ## Opbouw
 
@@ -110,8 +142,12 @@ Start de echte server met een aparte database (`data/e2e.db`) en speelt web-, bo
 | `src/justwatch.js` | Wat er nieuw is op de diensten, met datum (JustWatch) |
 | `src/cinema.js` | Programma van Pathé, Vue en LUX, gekoppeld aan TMDb |
 | `src/import.js` | Titels herkennen in een geplakte lijst |
-| `src/bot.js` | Telegram-bot: commando's, knoppen, kaarten |
+| `src/bot.js` | Telegram-bot in de privéchat: commando's, knoppen, kaarten |
+| `src/group.js` | De bot in een groep: samen kiezen, stemmen, oordelen |
+| `src/telegram.js` | Versturen naar en ontvangen van Telegram (webhook of zelf ophalen) |
+| `src/auth.js` | Toegangscode en inloggen via Telegram |
 | `src/chat.js` | Gesprek met het taalmodel en de tools die het mag gebruiken |
 | `src/notify.js` | Planner voor tips uit zichzelf |
 | `public/` | Website (zonder build-stap) |
-| `scripts/webhook.js` | Webhook en commandomenu instellen of verwijderen |
+| `scripts/check.js` | Controleert je instellingen (`npm run check`) |
+| `scripts/webhook.js` | Webhook met de hand instellen of verwijderen (meestal niet nodig) |

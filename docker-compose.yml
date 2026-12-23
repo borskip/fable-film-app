@@ -1,0 +1,15 @@
+# Thuis draaien (NAS, Raspberry Pi, oude laptop):  docker compose up -d
+# Er hoeft geen poort open te staan: de bot haalt zijn berichten zelf op.
+services:
+  kijklijst:
+    build: .
+    restart: unless-stopped
+    env_file: .env.local
+    environment:
+      DATABASE_PATH: /data/app.db
+    ports:
+      - "3000:3000"
+    volumes:
+      - data:/data
+volumes:
+  data:

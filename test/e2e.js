@@ -1,112 +1,16 @@
 // End-to-end test: start de echte server met een echte SQLite-database en speelt web-, bot- en chatscenario's af.
 // Telegram, TMDb en het taalmodel worden opgevangen door één lokale stand-in: er gaan geen echte berichten uit en het kost niets.
-import http from 'node:http';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { mock, mockUrl, sent, tmdbHits, aiHits, jwHits, ai, aiText, aiTool, today, problems, apiEnv } from './standin.js';
 
 const DB = 'data/e2e.db', PORT = 3987, SECRET = 'e2e-secret', CHAT = 4242;
 for (const f of [DB, `${DB}-wal`, `${DB}-shm`]) rmSync(f, { force: true });
 
-// --- stand-in voor api.telegram.org, api.themoviedb.org en api.anthropic.com ---
-const G = { scifi: { id: 878, name: 'Sciencefiction' }, action: { id: 28, name: 'Actie' }, drama: { id: 18, name: 'Drama' }, war: { id: 10752, name: 'Oorlog' },
-  crime: { id: 80, name: 'Misdaad' }, comedy: { id: 35, name: 'Komedie' }, family: { id: 10751, name: 'Familie' }, tvscifi: { id: 10765, name: 'Sci-Fi & Fantasy' }, mystery: { id: 9648, name: 'Mysterie' } };
-const P = { nolan: { id: 525, name: 'Christopher Nolan' }, mann: { id: 638, name: 'Michael Mann' }, king: { id: 900, name: 'Paul King' }, wach: { id: 901, name: 'Lana Wachowski' },
-  tarantino: { id: 138, name: 'Quentin Tarantino' }, zemeckis: { id: 24, name: 'Robert Zemeckis' }, gilligan: { id: 66633, name: 'Vince Gilligan' } };
-const film = (id, title, date, genres, provider, runtime, director, extra = {}) =>
-  ({ id, media_type: 'movie', title, release_date: date, poster_path: `/${id}.jpg`, vote_average: 8.1, vote_count: 9000, genres, provider, runtime, director, kw: director === P.nolan ? 1 : 2, overview: `Beschrijving van ${title}.`, ...extra });
-const MOVIES = [
-  film(27205, 'Inception', '2010-07-15', [G.scifi, G.action], 8, 148, P.nolan, { vote_average: 8.37 }),
-  film(157336, 'Interstellar', '2014-11-05', [G.scifi, G.drama], 119, 169, P.nolan, { vote_average: 8.45 }),
-  film(577922, 'Tenet', '2020-08-22', [G.scifi, G.action], 1899, 150, P.nolan, { vote_average: 7.2 }),
-  film(872585, 'Oppenheimer', '2023-07-19', [G.drama, G.war], 0, 180, P.nolan, { vote_average: 8.0 }), // op geen enkele dienst, wel in de bioscoop
-  film(374720, 'Dunkirk', '2017-07-19', [G.war, G.drama], 72, 106, P.nolan, { vote_average: 7.5 }), // alleen Videoland
-  film(949, 'Heat', '1995-12-15', [G.crime, G.drama], 119, 170, P.mann),
-  film(116149, 'Paddington', '2014-11-24', [G.comedy, G.family], 8, 95, P.king, { vote_average: 7.1 }),
-  film(603, 'The Matrix', '1999-03-31', [G.scifi, G.action], 8, 136, P.wach),
-  film(680, 'Pulp Fiction', '1994-09-10', [G.crime], 337, 154, P.tarantino, { vote_average: 8.5 }),
-  film(13, 'Forrest Gump', '1994-06-23', [G.drama, G.comedy], 337, 142, P.zemeckis, { vote_average: 8.5 }),
-  { id: 1396, media_type: 'tv', name: 'Breaking Bad <&>', first_air_date: '2008-01-20', poster_path: null, vote_average: 8.9, vote_count: 9000, genres: [G.drama, G.crime], provider: 8, episode_run_time: [47], creator: P.gilligan, kw: 2, overview: 'Scheikundeleraar wordt drugsbaron.' },
-  { id: 1399, media_type: 'tv', name: 'Game of Thrones', first_air_date: '2011-04-17', poster_path: null, vote_average: 8.4, vote_count: 9000, genres: [G.drama, G.tvscifi], provider: 1899, episode_run_time: [60], kw: 2, overview: 'Strijd om de troon.', seasons: [{ season_number: 8, air_date: '2019-04-14' }] },
-  { id: 66732, media_type: 'tv', name: 'Stranger Things', first_air_date: '2016-07-15', poster_path: null, vote_average: 8.6, vote_count: 9000, genres: [G.tvscifi, G.mystery], provider: 8, episode_run_time: [50], kw: 2, overview: 'Kinderen en het ondersteboven.', seasons: [{ season_number: 5, air_date: new Date(Date.now() - 10 * 864e5).toISOString().slice(0, 10) }] },
-  { id: 500, media_type: 'person', name: 'Iemand' },
-];
-const brief = ({ genres, provider, director, creator, kw, runtime, episode_run_time, ...m }) => ({ ...m, genre_ids: (genres || []).map((g) => g.id) });
-const sent = [];       // alle Telegram-API calls van de bot
-const tmdbHits = [];   // alle TMDb-requests (om caching te controleren)
-const aiHits = [];     // alle requests naar het taalmodel
-let aiScript = [];
-const jwHits = [];     // opgevraagde dagen bij JustWatch
-const today = (plus = 0) => new Date(Date.now() + plus * 864e5).toLocaleDateString('sv-SE', { timeZone: 'Europe/Amsterdam' });
-// Wat er vandaag "nieuw" is op de diensten volgens de JustWatch-stand-in.
-const JW_TODAY = [{ id: 577922, title: 'Tenet', pkg: 'mxx' }, { id: 374720, title: 'Dunkirk', pkg: 'vil' }, { id: 116149, title: 'Paddington', pkg: 'nfx' },
-  { id: 13, title: 'Forrest Gump', pkg: 'dnp' }, { id: 680, title: 'Pulp Fiction', pkg: 'dnp' }, { id: 66732, title: 'Stranger Things', pkg: 'nfx', season: 5 },
-  { id: 1399, title: 'Game of Thrones', pkg: 'mxx', season: 8 }]; // GoT: oude serie die net op HBO Max kwam; Stranger Things: echt nieuw seizoen     // antwoorden die de stand-in voor het taalmodel achter elkaar geeft
-const aiText = (content) => ({ role: 'assistant', content });
-const aiTool = (name, input) => ({ role: 'assistant', content: null, tool_calls: [{ id: `call_${aiHits.length}_${name}`, type: 'function', function: { name, arguments: JSON.stringify(input) } }] });
-const mock = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
-  let body = ''; for await (const c of req) body += c;
-  let out, status = 200;
-  if (url.pathname.startsWith('/bot')) {
-    const method = url.pathname.split('/').pop();
-    sent.push({ method, ...JSON.parse(body || '{}') });
-    out = { ok: true, result: method === 'getMe' ? { username: 'e2e_film_bot' } : { message_id: 100 + sent.length } };
-  } else if (url.pathname === '/llm/v1/chat/completions') {
-    const request = JSON.parse(body);
-    aiHits.push({ ...request, key: req.headers.authorization });
-    const next = aiScript.shift() || aiText('Oké.');
-    if (next.error) { status = next.error; out = { error: { message: 'Invalid API Key' } }; }
-    else out = { id: `chatcmpl_${aiHits.length}`, object: 'chat.completion', model: request.model, choices: [{ index: 0, finish_reason: 'stop', message: typeof next === 'function' ? next(request) : next }] };
-  } else if (url.pathname === '/justwatch/graphql') {
-    // JustWatch: vandaag kwamen er een paar titels bij; andere dagen niets.
-    const { variables } = JSON.parse(body);
-    jwHits.push(variables.date);
-    const edges = variables.date === today() ? JW_TODAY.filter((x) => variables.filter.packages.includes(x.pkg)).map((x) => ({
-      newOffer: { monetizationType: 'FLATRATE', dateCreated: variables.date, package: { shortName: x.pkg } },
-      node: x.season ? { objectType: 'SHOW_SEASON', content: { title: `Season ${x.season}`, externalIds: { tmdbId: `${x.id}:${x.season}` } }, show: { content: { title: x.title, originalReleaseYear: 2016, externalIds: { tmdbId: String(x.id) } } } }
-        : { objectType: 'MOVIE', content: { title: x.title, originalReleaseYear: 2000, externalIds: { tmdbId: String(x.id) } } } })) : [];
-    out = { data: { newTitles: { pageInfo: { endCursor: null, hasNextPage: false }, edges } } };
-  } else if (url.pathname === '/vue/api/microservice/auth/token') {
-    res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'microservicesToken=vue-e2e; Path=/' }).end('{}');
-    return;
-  } else if (url.pathname === '/vue/api/microservice/showings/cinemas/1008/films') {
-    if (req.headers.authorization !== 'Bearer vue-e2e') status = 401;
-    out = { result: [{ filmTitle: 'Oppenheimer (OV)', originalTitle: 'Oppenheimer', releaseDate: '2026-11-26T00:00:00', runningTime: 180, director: 'Christopher Nolan', filmUrl: '/films/oppenheimer',
-      showingGroups: [0, 1].map((d) => ({ date: `${today(d)}T00:00:00`, sessions: [{ showTimeWithTimeZone: `${today(d)}T23:30:00+01:00`, bookingUrl: '/kopen/1', isSoldOut: false, attributes: [] }] })) }] };
-  } else if (url.pathname === '/pathe/api/cinema/pathe-nijmegen/shows') {
-    out = { days: {}, shows: {} };
-  } else if (url.pathname === '/lux/') {
-    res.writeHead(200, { 'content-type': 'text/html' }).end(`<div class="agenda-item-small " data-id="1"><a class="agenda-item-small__permalink" href="/lux/programma/inception/"></a>
-      <li class="tag tag--type" data-name="Film">Film</li><p class="agenda-item-small__status" data-room="LUX 1" data-session-start-time="23:45"></p>
-      <div class="agenda-item-small__title"><h2 class="title">Inception</h2></div></div>`);
-    return;
-  } else {
-    tmdbHits.push(url.pathname + url.search);
-    const p = url.pathname.replace('/3', '');
-    const one = /^\/(movie|tv)\/(\d+)$/.exec(p);
-    const ofType = (t) => MOVIES.filter((m) => m.media_type === t).map(brief);
-    if (one) {
-      const m = MOVIES.find((x) => x.id === +one[2] && x.media_type === one[1]);
-      out = m && { ...m, keywords: { keywords: [{ id: m.kw, name: m.kw === 1 ? 'tijd' : 'overig' }] }, recommendations: { results: ofType(m.media_type).filter((x) => x.id !== m.id) },
-        credits: { crew: m.director ? [{ ...m.director, job: 'Director' }] : [], cast: [] }, created_by: m.creator ? [m.creator] : [],
-        'watch/providers': { results: { NL: { flatrate: [{ provider_id: m.provider }] } } } };
-    } else if (/^\/discover\/(movie|tv)$/.test(p)) out = { results: +url.searchParams.get('page') > 1 ? [] : ofType(p.split('/')[2]) };
-    else if (/^\/genre\/(movie|tv)\/list$/.test(p)) out = { genres: Object.values(G) };
-    else if (p === '/search/multi') out = { results: MOVIES.filter((m) => (m.title || m.name).toLowerCase().includes(url.searchParams.get('query'))).map(brief) };
-    else if (p === '/trending/all/week') out = { results: MOVIES.map(brief) };
-    else if (p === '/search/movie') out = { results: MOVIES.filter((m) => m.media_type === 'movie' && m.title.toLowerCase().includes(url.searchParams.get('query'))).map(brief) };
-  }
-  res.writeHead(out ? status : 404, { 'content-type': 'application/json' }).end(JSON.stringify(out || { status_message: 'not found' }));
-});
-await new Promise((r) => mock.listen(0, r));
-const mockUrl = `http://localhost:${mock.address().port}`;
-
 // --- echte server starten ---
-const env = { ...process.env, PORT, DATABASE_PATH: DB, TELEGRAM_API_BASE: mockUrl, LLM_RETRY_MS: '10', TELEGRAM_BOT_TOKEN: '123:e2e', TELEGRAM_WEBHOOK_SECRET: SECRET,
-  TMDB_API_BASE: `${mockUrl}/3`, TMDB_API_KEY: 'e2e', LLM_API_KEY: 'sk-e2e', LLM_BASE_URL: `${mockUrl}/llm/v1/`, LLM_MODEL: 'e2e-model', GROQ_API_KEY: '', GEMINI_API_KEY: '', OPENROUTER_API_KEY: '',
-  JUSTWATCH_API: `${mockUrl}/justwatch/graphql`, JUSTWATCH_GAP_MS: '0', PATHE_BASE: `${mockUrl}/pathe`, VUE_BASE: `${mockUrl}/vue`, LUX_BASE: `${mockUrl}/lux`, VUE_TOKEN_WAIT_MS: '0' };
+const env = { ...process.env, ...apiEnv, PORT, DATABASE_PATH: DB, TELEGRAM_MODE: 'off', TELEGRAM_WEBHOOK_SECRET: SECRET };
 const server = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server.js'], { env, stdio: ['ignore', 'inherit', 'inherit'] });
 const base = `http://localhost:${PORT}`;
 for (let i = 0; ; i++) {
@@ -466,7 +370,7 @@ try {
 
   await step('chat: het taalmodel archiveert via tools, toont kaarten en onthoudt het gesprek', async () => {
     await web('DELETE', '/api/archive/movie/949');
-    aiScript = [aiTool('search_titles', { query: 'heat' }), aiTool('mark_seen', { type: 'movie', id: '949', verdict: 'geweldig' }), aiText('<think>even nadenken</think>**Heat** staat in je archief als geweldig. Goeie keuze!')];
+    ai.script = [aiTool('search_titles', { query: 'heat' }), aiTool('mark_seen', { type: 'movie', id: '949', verdict: 'geweldig' }), aiText('<think>even nadenken</think>**Heat** staat in je archief als geweldig. Goeie keuze!')];
     await say('Gisteren Heat gezien, echt geweldig'); show('chat: gezien');
     assert.equal(aiHits.length, 3);
     const first = aiHits[0];
@@ -492,7 +396,7 @@ try {
     assert.deepEqual([heat.score, heat.source], [2, 'chat']);
 
     aiHits.length = 0;
-    aiScript = [aiTool('recommend', { kind: 'tonight', type: 'movie' }), (req) => {
+    ai.script = [aiTool('recommend', { kind: 'tonight', type: 'movie' }), (req) => {
       const tips = JSON.parse(req.messages.at(-1).content).results;
       return aiTool('show_cards', { titles: tips.slice(0, 2).map((t) => ({ type: t.type, id: t.id, note: 'Past bij je.' })) });
     }, aiText('Deze twee zou ik pakken.')];
@@ -507,21 +411,21 @@ try {
 
     aiHits.length = 0;
     const before = (await getState()).archive.length;
-    aiScript = [aiTool('mark_seen', { type: 'film', id: 'Heat' }), { role: 'assistant', content: null, tool_calls: [{ id: 'c9', type: 'function', function: { name: 'bestaat_niet', arguments: '{kapot' } }] }, aiText('Dat lukte niet, welke titel bedoel je?')];
+    ai.script = [aiTool('mark_seen', { type: 'film', id: 'Heat' }), { role: 'assistant', content: null, tool_calls: [{ id: 'c9', type: 'function', function: { name: 'bestaat_niet', arguments: '{kapot' } }] }, aiText('Dat lukte niet, welke titel bedoel je?')];
     await say('markeer die als gezien');
     assert.match(JSON.parse(aiHits[1].messages.at(-1).content).error, /type moet "movie" of "tv"/, 'verzonnen type en id worden geweigerd');
     assert.match(JSON.parse(aiHits[2].messages.at(-1).content).error, /geen geldige JSON/);
     assert.equal((await getState()).archive.length, before, 'er is niets opgeslagen');
 
     await say('/reset');
-    aiHits.length = 0; aiScript = [{ error: 503 }, aiText('Daar ben ik weer.')];
+    aiHits.length = 0; ai.script = [{ error: 503 }, aiText('Daar ben ik weer.')];
     await say('hallo');
     assert.equal(aiHits[0].messages.length, 2, '/reset wist het gesprek');
     assert.equal(last('sendMessage').text, 'Daar ben ik weer.', 'na een storing probeert de bot het opnieuw');
-    aiScript = [{ error: 429 }, { error: 429 }, { error: 429 }];
+    ai.script = [{ error: 429 }, { error: 429 }, { error: 429 }];
     await say('hallo');
     assert.match(last('sendMessage').text, /gratis limiet .* bereikt.*\/vanavond en \/tips/s);
-    aiScript = [{ error: 401 }];
+    ai.script = [{ error: 401 }];
     await say('hallo');
     assert.match(last('sendMessage').text, /sleutel voor het taalmodel wordt niet geaccepteerd/);
   });
@@ -564,14 +468,14 @@ try {
 
   await step('webchat: zelfde gesprek als Telegram, kaarten op de website', async () => {
     aiHits.length = 0;
-    aiScript = [aiText('Hoi via Telegram.')];
+    ai.script = [aiText('Hoi via Telegram.')];
     await say('ik ben er weer');
     const state = await getState();
     assert.ok(state.chat.enabled && state.chat.version > 0, 'website ziet dat er gepraat is');
     let convo = (await web('GET', '/api/chat')).data.messages;
     assert.deepEqual(convo.slice(-2).map((m) => [m.role, m.text, m.via]), [['user', 'ik ben er weer', 'telegram'], ['assistant', 'Hoi via Telegram.', 'telegram']]);
     aiHits.length = 0;
-    aiScript = [aiTool('recommend', { kind: 'cinema' }), (req) => {
+    ai.script = [aiTool('recommend', { kind: 'cinema' }), (req) => {
       const tips = JSON.parse(req.messages.at(-1).content).results;
       assert.equal(tips[0].title, 'Oppenheimer');
       assert.ok(tips[0].when, 'model krijgt wanneer/waar mee');
@@ -586,7 +490,7 @@ try {
     convo = (await web('GET', '/api/chat')).data.messages;
     assert.equal(convo.at(-1).cards[0].title, 'Oppenheimer', 'kaarten blijven bewaard');
     assert.ok(!convo.some((m) => /titels uit deze beurt/.test(m.text)), 'interne notities niet zichtbaar');
-    aiHits.length = 0; aiScript = [aiText('Oké.')];
+    aiHits.length = 0; ai.script = [aiText('Oké.')];
     await say('leuk');
     assert.ok(aiHits[0].messages.some((m) => /Ga naar Oppenheimer!/.test(m.content || '')), 'Telegram weet wat er op de website gezegd is');
     assert.equal((await web('POST', '/api/chat', { text: '  ' })).status, 400);
@@ -601,7 +505,7 @@ try {
     });
     const before = sent.length;
     aiHits.length = 0;
-    aiScript = [(req) => { assert.ok(!req.tools, 'zonder tools'); return aiText('Tenet staat sinds vandaag op HBO Max – Nolan, dus jouw ding.'); }];
+    ai.script = [(req) => { assert.ok(!req.tools, 'zonder tools'); return aiText('Tenet staat sinds vandaag op HBO Max – Nolan, dus jouw ding.'); }];
     const code = `import * as db from './src/db.js'; import { sendTip } from './src/bot.js';
       const u = db.userByChat(${CHAT}); console.log(await sendTip(u, { scheduled: true }));`;
     assert.equal(await run(code), 'true');
@@ -655,6 +559,7 @@ try {
     assert.match(last('sendMessage').text, /watchlist is leeg/);
   });
 
+  assert.deepEqual(problems, [], 'Telegram zou deze berichten weigeren');
   console.log(`\n✅ ${passed} scenario's geslaagd (TMDb, Telegram en taalmodel: lokale stand-in, database: ${DB})`);
 } catch (err) {
   show('laatste bot-uitvoer vóór de fout');

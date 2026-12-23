@@ -1,49 +1,13 @@
-import { TG_BASE, TG_TOKEN } from './config.js';
+// De bot in een privéchat, en de verdeler die berichten en knoppen naar de privéchat of de groep (group.js) stuurt.
+import { ACCESS_CODE, PUBLIC_URL, PORT } from './config.js';
 import * as db from './db.js';
 import { search, details } from './tmdb.js';
-import { recommend, tonight, nextTip, digest, MOODS, FRESH_DAYS, parseMoods, moodLabel, nextShows } from './recommend.js';
+import { recommend, tonight, nextTip, digest, MOODS, FRESH_DAYS, parseMoods, moodLabel } from './recommend.js';
 import { preview, commit } from './import.js';
 import { chat, chatEnabled, announce } from './chat.js';
-import { serviceName } from './services.js';
-
-export async function tg(method, body = {}) {
-  if (!TG_TOKEN) throw new Error('Telegram-token ontbreekt (zet TELEGRAM_BOT_TOKEN in .env.local)');
-  const res = await fetch(`${TG_BASE}/bot${TG_TOKEN}/${method}`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body), signal: AbortSignal.timeout(8000),
-  });
-  const json = await res.json().catch(() => ({}));
-  if (!json.ok) throw new Error(`Telegram ${method}: ${json.description || res.status}`);
-  return json.result;
-}
-
-const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
-const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-const icon = (type) => (type === 'tv' ? '📺' : '🎬');
-const timeOf = (iso) => new Date(iso).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Amsterdam' });
-const dayOf = (iso) => new Date(iso).toLocaleDateString('nl-NL', { timeZone: 'Europe/Amsterdam' });
-/** Eerstvolgende voorstellingen van een kaart (uit vanavond: m.shows; uit de tips: het bioscoopprogramma). */
-const showsOf = (m, limit = 3) => (m.shows?.length ? m.shows : m.cinema ? nextShows(m.cinema, { limit }) : []).slice(0, limit);
-/** Boekknop: "🎟 Pathé 20:15", of met dag erbij als het niet vandaag is. */
-const bookButton = (s) => {
-  const today = dayOf(s.at) === dayOf(Date.now());
-  const when = today ? timeOf(s.at) : `${new Date(s.at).toLocaleDateString('nl-NL', { weekday: 'short', timeZone: 'Europe/Amsterdam' })} ${timeOf(s.at)}`;
-  return { text: `🎟 ${String(s.cinema).replace(/\s+Nijmegen$/i, '')} ${when}${s.version ? ` ${s.version === 'OV' ? 'OV' : 'NL'}` : ''}`, url: s.url };
-};
-const label = (m) => `${m.title}${m.year ? ` (${m.year})` : ''}`;
-// Met link_preview_options (poster boven een kaart) geen disable_web_page_preview meesturen: die twee bijten elkaar.
-const send = (chatId, text, extra = {}) =>
-  tg('sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', ...(extra.link_preview_options ? {} : { disable_web_page_preview: true }), ...extra });
-const sendView = (chatId, v) => send(chatId, v.text, { reply_markup: v.reply_markup, ...(v.link_preview_options ? { link_preview_options: v.link_preview_options } : {}) });
-/** Tekst van het taalmodel: zonder opmaak versturen (dan kan een los <-teken nooit misgaan), in stukken van hooguit 4000 tekens. */
-async function sendPlain(chatId, text) {
-  for (let rest = text; rest; ) {
-    let at = rest.length <= 4000 ? rest.length : rest.lastIndexOf('\n', 4000);
-    if (at < 1000) at = Math.min(rest.length, 4000);
-    await tg('sendMessage', { chat_id: chatId, text: rest.slice(0, at), disable_web_page_preview: true });
-    rest = rest.slice(at).trimStart();
-  }
-}
+import { isMember, isAccessCode, tooManyTries, missed } from './auth.js';
+import { onGroupMessage, onGroupCallback, onGroupMembership, GROUP_COMMANDS } from './group.js';
+import { tg, send, sendView, sendPlain, whileTyping, typing, esc, cut, icon, label, facts as factsOf, showsOf, bookButton, bookButtons, timeOf, tmdbUrl, posterPreview, SCORES, VERDICT_ICON, NOTIFY_LABEL, botUsername, ignoreUnchanged } from './telegram.js';
 
 const help = () => `${chatEnabled
   ? 'Praat gewoon tegen me: <i>“iets spannends voor vanavond, niet te lang”</i>, <i>“gisteren Dune gezien, geweldig”</i> of <i>“is The Bear iets voor mij?”</i>. Ik ken je smaak, je watchlist en je archief.'
@@ -59,13 +23,14 @@ const help = () => `${chatEnabled
 /gezien Titel – iets als gezien archiveren
 /zoek Titel – een titel opzoeken
 /meldingen – tips uit mezelf aan of uit
-/koppel CODE – koppelen met de website${chatEnabled ? '\n/reset – ons gesprek opnieuw beginnen' : ''}
+
+👥 /groep – samen kiezen met vrienden in een groepschat
+🌐 /web – de website openen, meteen ingelogd
+/koppel CODE – koppelen met een website waar je al lijsten hebt${chatEnabled ? '\n/reset – ons gesprek opnieuw beginnen' : ''}
 
 📥 Stuur een lijst met titels (één per regel) en ik zet ze in één keer in je archief.`;
 
 // --- berichten opbouwen ---
-const SCORES = { 2: '❤️ Geweldig', 1: '👍 Leuk', 0: '😐 Oké', [-1]: '👎 Niks' };
-const VERDICT_ICON = { 2: '❤️', 1: '👍', 0: '😐', [-1]: '👎' };
 const listButton = (user, m) => ({ text: `${db.inWatchlist(user.id, m.type, m.id) ? '✅' : '➕'} ${cut(label(m), 40)}`, callback_data: `t:${m.type}:${m.id}` });
 
 function searchView(user, query, results) {
@@ -104,19 +69,16 @@ function archiveView(user, query) {
 }
 /** Eén titel als kaart met knoppen. extraRow: extra knoppenrij (bijvoorbeeld "andere tip"). */
 function cardView(user, m, extraRow) {
-  const facts = [m.rating && `⭐ ${m.rating}`, m.runtime && `${m.runtime} min${m.type === 'tv' ? ' per afl.' : ''}`, m.services?.length ? m.services.map(serviceName).join(', ') : null].filter(Boolean).join(' · ');
-  const upcoming = showsOf(m);
+  const facts = factsOf(m);
   const shows = m.shows?.length ? `🎟 ${m.shows.map((s) => `${esc(s.cinema)} ${timeOf(s.at)}${s.version ? ` (${esc(s.version)})` : ''}`).join(' · ')}` : null;
   const text = [`${icon(m.type)} <b>${esc(label(m))}</b>`, facts && esc(facts), m.when && `📅 ${esc(m.when)}`, shows, m.reason && `<i>${esc(m.reason)}</i>`, m.overview && `\n${esc(cut(m.overview, 320))}`].filter(Boolean).join('\n');
   const k = `${m.type}:${m.id}`;
   const rows = [[{ text: `${db.inWatchlist(user.id, m.type, m.id) ? '✅' : '➕'} Watchlist`, callback_data: `t:${k}` }, { text: '👁 Gezien', callback_data: `a:${k}` }, { text: '✕ Niet voor mij', callback_data: `h:${k}` }]];
-  const book = upcoming.filter((x) => /^https?:/.test(x.url || '')).map(bookButton);
+  const book = bookButtons(m);
   if (book.length) rows.push(book);
   if (extraRow) rows.push(extraRow);
-  rows.push([{ text: 'ℹ️ Meer info en trailer', url: `https://www.themoviedb.org/${m.type}/${m.id}` }]);
-  // De poster als voorvertoning boven de kaart: blijft een gewoon tekstbericht, dus knoppen en bewerken werken als altijd.
-  const poster = m.poster && (/^https?:/.test(m.poster) ? m.poster : `https://image.tmdb.org/t/p/w500${m.poster}`);
-  return { text, reply_markup: { inline_keyboard: rows }, ...(poster ? { link_preview_options: { url: poster, show_above_text: true } } : {}) };
+  rows.push([{ text: 'ℹ️ Meer info en trailer', url: tmdbUrl(m) }]);
+  return { text, reply_markup: { inline_keyboard: rows }, ...posterPreview(m) };
 }
 const TIP_TITLE = { all: '✨ <b>Nieuw voor jou</b> – op je diensten en in de bios', new: `📺 <b>Nieuw op je diensten</b> – afgelopen ${FRESH_DAYS} dagen`, cinema: '🎟 <b>In de bioscoop</b> – Pathé, Vue en LUX' };
 const TIP_EMPTY = { all: 'nu niets nieuws op je diensten of in de bios', new: `de afgelopen ${FRESH_DAYS} dagen niets op je diensten gezien`, cinema: 'nu niets in de bioscoop gevonden' };
@@ -157,7 +119,6 @@ const moodView = (chosen = []) => {
     reply_markup: { inline_keyboard: rows },
   };
 };
-const NOTIFY_LABEL = { off: '🔕 Uit', weekly: '📅 Elke vrijdag', daily: '🌙 Elke avond' };
 const notifyView = (user) => {
   const mode = db.getNotify(db.userById(user.id));
   return {
@@ -167,12 +128,29 @@ const notifyView = (user) => {
 };
 
 // --- acties ---
-async function link(chat, name, code) {
+async function link(chat, from, code) {
   if (!code) return send(chat, 'Gebruik: <code>/koppel CODE</code>\nDe code genereer je op de website onder <b>Telegram koppelen</b>.');
-  const result = db.redeemLinkCode(code, chat, name);
-  if (!result) return send(chat, '❌ Die code is ongeldig of verlopen. Genereer een nieuwe op de website (10 minuten geldig).');
+  const result = tooManyTries(`tg:${from.id}`) ? null : db.redeemLinkCode(code, from);
+  if (!result) { missed(`tg:${from.id}`); return send(chat, '❌ Die code is ongeldig of verlopen. Genereer een nieuwe op de website (10 minuten geldig).'); }
   const merged = result.merged ? ` ${result.merged} titel(s) uit deze chat zijn meegenomen.` : '';
   return send(chat, `✅ <b>Gekoppeld!</b> Je watchlist en archief zijn nu gelijk op de website en hier in Telegram.${merged}\n\nIk stuur je op vrijdag een tip; aanpassen kan met /meldingen.`);
+}
+/** Inloggen op de website zonder wachtwoord: een link (of code) die één keer werkt en tien minuten geldig is. */
+async function webLogin(chat, user) {
+  const code = db.createLoginCode(user.id);
+  const https = /^https:/.test(PUBLIC_URL);
+  return send(chat, `🌐 <b>Jouw website</b>\nDezelfde watchlist, hetzelfde archief en jullie groep.\n\n${https ? 'Tik op een knop. De link werkt één keer, tien minuten lang, en is alleen voor jou.'
+    : `Open ${esc(PUBLIC_URL || `http://localhost:${PORT}`)} en vul deze code in: <code>${code}</code>\n(één keer te gebruiken, tien minuten geldig, alleen voor jou)`}`,
+  https ? { reply_markup: { inline_keyboard: [[{ text: '📱 Open hier in Telegram', web_app: { url: PUBLIC_URL } }], [{ text: '🌐 Open in je browser', url: `${PUBLIC_URL}/?login=${code}` }]] } } : {});
+}
+async function groupHelp(chat) {
+  const bot = await botUsername();
+  return send(chat, `👥 <b>Samen kiezen in een groep</b>\n\n1. Maak een Telegram-groep met je vrienden (of gebruik jullie bestaande).\n2. Voeg mij toe met de knop hieronder.\n3. Iedereen tikt daar op <b>Ik doe mee</b>.\n4. Typ <code>/samen</code>: ik zoek titels die bij jullie allemaal passen en die niemand al zag, en jullie stemmen.\n\nIedereen houdt zijn eigen lijsten en smaak. Wat jij hier privé met me bespreekt, komt niet in de groep.`,
+    bot ? { reply_markup: { inline_keyboard: [[{ text: '➕ Zet me in een groep', url: `https://t.me/${bot}?startgroup=start` }]] } } : {});
+}
+async function invite(chat) {
+  const bot = await botUsername();
+  return send(chat, `💌 Stuur deze link naar je vrienden${ACCESS_CODE ? ' (en naar niemand anders: de toegangscode zit erin)' : ''}:\n\nhttps://t.me/${esc(bot || 'jouw_bot')}${ACCESS_CODE ? `?start=${esc(ACCESS_CODE)}` : ''}\n\nWie in een groep zit waar ik ook in zit, mag vanzelf meedoen. Zie /groep.`);
 }
 async function plainSearch(chat, user, query, { seen = false } = {}) {
   let results;
@@ -201,7 +179,12 @@ export async function sendTip(user, { scheduled = false } = {}) {
   const chat = user.telegram_chat_id;
   if (!chat) return false;
   if (scheduled) {
-    const sent = await sendDigest(user);
+    const sent = await sendDigest(user).catch((err) => {
+      if (err.code !== 403) throw err;
+      db.setDm(user.id, false); // bot geblokkeerd: niet blijven proberen tot diegene zelf weer iets stuurt
+      return null;
+    });
+    if (sent == null) return false;
     await askSeen(user).catch((err) => console.error('gezien-vraag mislukt:', err.message));
     return sent;
   }
@@ -245,7 +228,7 @@ async function askSeen(user) {
 }
 const looksLikeList = (text) => { const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean); return lines.length >= 4 && lines.every((l) => l.length <= 90); };
 async function startImport(chat, user, text) {
-  await tg('sendChatAction', { chat_id: chat, action: 'typing' }).catch(() => {});
+  typing(chat);
   const items = await preview(user, text);
   const found = items.filter((x) => x.match);
   if (!found.length) return send(chat, 'Ik herken hier geen titels in. Zet er één per regel, eventueel met het jaar erachter: <code>Heat (1995)</code>.');
@@ -268,33 +251,43 @@ async function startImport(chat, user, text) {
 
 // --- updates afhandelen ---
 async function onMessage(msg) {
-  const chat = msg.chat.id;
+  const chat = msg.chat.id, from = msg.from || { id: chat };
+  const user = db.userForTelegram(from);
+  db.setDm(user.id, true);
   const text = (msg.text || '').trim();
-  if (!text) return send(chat, 'Stuur me tekst: een titel, een vraag of een lijst met films. 🙂');
-  const name = msg.from?.username ? `@${msg.from.username}` : msg.from?.first_name || null;
-  const user = db.userForChat(chat, name);
-  const [, cmd, arg = ''] = text.match(/^\/([a-z_]+)(?:@\w+)?\s*(.*)$/is) || [];
+  const [, cmd, rawArg = ''] = text.match(/^\/([a-z_]+)(?:@\w+)?\s*(.*)$/is) || [];
+  const arg = rawArg.trim();
 
+  if (!isMember(user)) {
+    const code = cmd ? (/^(start|koppel|link)$/i.test(cmd) ? arg : '') : text;
+    if (tooManyTries(`tg:${from.id}`)) return send(chat, '⏳ Te veel pogingen. Probeer het over tien minuten opnieuw.');
+    if (isAccessCode(code)) {
+      db.setMember(user.id);
+      return send(chat, `👋 <b>Welkom${from.first_name ? `, ${esc(from.first_name)}` : ''}!</b> De code klopt.\n\n${help()}`);
+    }
+    if (code && db.redeemLinkCode(code, from)) return send(chat, `✅ <b>Gekoppeld!</b> Je lijsten zijn nu gelijk op de website en hier.\n\n${help()}`);
+    if (code && code !== 'hoi') missed(`tg:${from.id}`);
+    return send(chat, `🔒 Deze bot is van een vriendengroep. ${code && code !== 'hoi' ? 'Die code klopt niet. ' : ''}Stuur me de toegangscode, of vraag een van je vrienden om de link uit /uitnodigen.`);
+  }
+  if (!text) return send(chat, 'Stuur me tekst: een titel, een vraag of een lijst met films. 🙂');
   if (!cmd) {
     if (text.startsWith('/')) return send(chat, help());
     if (looksLikeList(text)) return startImport(chat, user, text);
     if (!chatEnabled) return plainSearch(chat, user, text);
-    const typing = () => tg('sendChatAction', { chat_id: chat, action: 'typing' }).catch(() => {});
-    typing();
-    const timer = setInterval(typing, 4500);
-    try {
-      return await sendPlain(chat, await chat_(user, text, chat));
-    } finally { clearInterval(timer); }
+    return sendPlain(chat, await whileTyping(chat, () => chat_(user, text, chat)));
   }
   switch (cmd.toLowerCase()) {
     case 'start':
-      if (arg) return link(chat, name, arg); // deeplink t.me/<bot>?start=CODE
-      return send(chat, `👋 <b>Welkom${msg.from?.first_name ? `, ${esc(msg.from.first_name)}` : ''}!</b>\n\n${help()}`);
+      if (arg && arg !== 'hoi' && !isAccessCode(arg)) return link(chat, from, arg); // deeplink t.me/<bot>?start=CODE
+      return send(chat, `👋 <b>Welkom${from.first_name ? `, ${esc(from.first_name)}` : ''}!</b>\n\n${help()}`);
     case 'help': return send(chat, help());
-    case 'koppel': case 'link': return link(chat, name, arg);
+    case 'koppel': case 'link': return link(chat, from, arg);
+    case 'web': case 'website': case 'login': return webLogin(chat, user);
+    case 'groep': case 'samen': case 'stem': return groupHelp(chat);
+    case 'uitnodigen': return invite(chat);
     case 'tips': case 'nieuw': case 'bios': case 'bioscoop': {
       const kind = { tips: 'all', nieuw: 'new', bios: 'cinema', bioscoop: 'cinema' }[cmd.toLowerCase()];
-      await tg('sendChatAction', { chat_id: chat, action: 'typing' }).catch(() => {});
+      typing(chat);
       const recent = /\b(vers|recent|echt|gloednieuw)\b/i.test(arg);
       let recs;
       try { recs = await recommend(user, { kind, recent, type: /\bfilms?\b/i.test(arg) ? 'movie' : /\bseries?\b/i.test(arg) ? 'tv' : 'all', limit: 8 }); } catch (err) {
@@ -319,12 +312,11 @@ const chat_ = (user, text, chatId) => chat(user, text, {
   showCards: async (cards) => { for (const m of cards) await sendView(chatId, cardView(user, m)); },
 });
 
-async function onCallback(cb) {
-  const chat = cb.message?.chat.id;
+async function onCallback(cb, answer) {
+  const chat = cb.message.chat.id;
   const [action, a1, a2, a3] = (cb.data || '').split(':');
-  const answer = (text) => tg('answerCallbackQuery', { callback_query_id: cb.id, text });
-  if (!chat) return answer('Deze knop werkt niet meer.');
-  const user = db.userForChat(chat, null);
+  const user = db.userForTelegram(cb.from);
+  if (!isMember(user)) return answer('Stuur me eerst de toegangscode.');
   const edit = (view) => tg('editMessageText', { chat_id: chat, message_id: cb.message.message_id, parse_mode: 'HTML', disable_web_page_preview: true, ...view }).catch(ignoreUnchanged);
 
   // Knoppen zonder titel
@@ -407,15 +399,30 @@ async function onCallback(cb) {
   } else toast = 'Onbekende actie';
   return answer(toast);
 }
-const ignoreUnchanged = (err) => { if (!/not modified/i.test(err.message)) throw err; };
 
+const isGroup = (chat) => chat?.type === 'group' || chat?.type === 'supergroup';
 export async function handleUpdate(update) {
-  if (update.message) return onMessage(update.message);
-  if (update.callback_query) {
-    return onCallback(update.callback_query).catch(async (err) => {
-      await tg('answerCallbackQuery', { callback_query_id: update.callback_query.id, text: '⚠️ Dat lukte niet, probeer opnieuw.' }).catch(() => {});
+  const { message, callback_query: cb, my_chat_member: membership } = update;
+  if (message) {
+    if (isGroup(message.chat)) return onGroupMessage(message);
+    return message.chat.type === 'channel' ? null : onMessage(message);
+  }
+  if (membership) {
+    if (isGroup(membership.chat)) return onGroupMembership(membership);
+    const user = db.userByChat(membership.from?.id); // in een privéchat: de bot geblokkeerd of weer toegelaten
+    return user && db.setDm(user.id, membership.new_chat_member?.status === 'member');
+  }
+  if (cb) {
+    let answered = false; // Telegram accepteert één antwoord per druk op de knop
+    const answer = (text) => { if (answered) return null; answered = true; return tg('answerCallbackQuery', { callback_query_id: cb.id, ...(text ? { text } : {}) }); };
+    if (!cb.message) return answer('Deze knop werkt niet meer.');
+    try {
+      return await (isGroup(cb.message.chat) ? onGroupCallback : onCallback)(cb, answer);
+    } catch (err) {
+      const text = '⚠️ Dat lukte niet, probeer opnieuw.';
+      if (answered) await send(cb.message.chat.id, text).catch(() => {}); else await answer(text).catch(() => {});
       throw err;
-    });
+    }
   }
 }
 
@@ -430,16 +437,17 @@ export const COMMANDS = [
   ['archief', 'Wat je gezien hebt'],
   ['gezien', 'Iets als gezien archiveren'],
   ['zoek', 'Een titel opzoeken'],
+  ['groep', 'Samen kiezen met vrienden in een groep'],
+  ['web', 'De website openen, meteen ingelogd'],
   ['meldingen', 'Hoe vaak ik uit mezelf tips stuur'],
+  ['uitnodigen', 'Link om vrienden toe te laten'],
   ['help', 'Wat kan ik allemaal?'],
 ];
-export const setCommands = () => tg('setMyCommands', { commands: COMMANDS.map(([command, description]) => ({ command, description })) });
-
-let botName, botNameAt = 0; // gebruikersnaam voor de deeplink op de website (mislukt? dan pas na een minuut opnieuw)
-export async function botUsername() {
-  if (!botName && TG_TOKEN && Date.now() - botNameAt > 60e3) {
-    botNameAt = Date.now();
-    botName = await tg('getMe').then((me) => me.username, () => null);
-  }
-  return botName ?? null;
+const menu = (list) => list.map(([command, description]) => ({ command, description }));
+/** Commandomenu's (privé en in groepen verschillend) en de knop die de website binnen Telegram opent. */
+export async function setCommands() {
+  await tg('setMyCommands', { commands: menu(COMMANDS) });
+  await tg('setMyCommands', { commands: menu(COMMANDS), scope: { type: 'all_private_chats' } });
+  await tg('setMyCommands', { commands: menu(GROUP_COMMANDS), scope: { type: 'all_group_chats' } });
+  if (/^https:/.test(PUBLIC_URL)) await tg('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Website', web_app: { url: PUBLIC_URL } } });
 }

@@ -4,7 +4,7 @@
 import { LLM } from './config.js';
 import * as db from './db.js';
 import { search, details, full, runtimeOf, peopleOf } from './tmdb.js';
-import { recommend, tonight, feed, MOODS, FRESH_DAYS, nextShows } from './recommend.js';
+import { recommend, tonight, feed, MOODS, FRESH_DAYS, nextShows, groupPicks, groupWatchlist, groupServices } from './recommend.js';
 import { cinemaProgramme } from './cinema.js';
 import { SERVICES, serviceName, servicesFor } from './services.js';
 import { TIP_TIMEZONE } from './config.js';
@@ -27,6 +27,13 @@ Zo werk je:
 
 Vorm: platte tekst voor Telegram, zonder Markdown, sterretjes of kopjes. Een of twee korte alinea's is bijna altijd genoeg.`;
 
+const GROUP = `Je zit nu in een GROEPSCHAT met een paar vrienden die samen films en series kijken. Wat hierboven over één gebruiker staat geldt voor de groep zo:
+- Voor elk bericht staat wie het stuurt. De regel context noemt wie er in de groep zitten. Spreek mensen gewoon bij hun naam aan.
+- Wat jullie samen gaan kijken komt uit group_recommend: die houdt rekening met ieders smaak en laat weg wat iemand al zag. Noem waarom het voor de groep werkt, en eerlijk voor wie het minder is.
+- Moeten ze kiezen, start dan een stemming met start_vote (twee tot zes titels). Stuur daarnaast geen kaarten van dezelfde titels.
+- add_to_watchlist, mark_seen en not_for_me gelden alleen voor wie het bericht stuurt. Vul nooit een oordeel in voor iemand anders. Hebben ze samen iets gezien, gebruik dan ask_verdicts: iedereen tikt zijn eigen oordeel.
+- Houd het kort: iedereen in de groep krijgt een melding. Eén korte alinea.`;
+
 const VERDICT = { geweldig: 2, leuk: 1, 'oké': 0, oke: 0, neutraal: 0, niks: -1, geen: null };
 const VERDICT_NAME = { 2: 'geweldig', 1: 'leuk', 0: 'oké', [-1]: 'niks' };
 const ref = { type: { type: 'string', enum: ['movie', 'tv'] }, id: { type: 'integer' } };
@@ -39,6 +46,34 @@ function titleRef(input) {
   return { type: input.type, id };
 }
 
+function titleList(input) { return (Array.isArray(input) ? input : []).map(titleRef); }
+const GROUP_SKIP = new Set(['get_watchlist', 'search_archive', 'recommend', 'remove_from_archive', 'set_tip_schedule']); // privé of alleen zinvol voor één persoon
+/** Tools voor in een groepschat: de persoonlijke tools gelden voor de afzender, plus kiezen voor en met de hele groep. */
+function groupToolsFor(user, group, hooks, touched) {
+  const { note, tool, tools } = toolsFor(user, hooks, touched);
+  const nameOf = (id) => db.nameOf(group.users.find((u) => u.id === id));
+  return [...tools.filter((t) => !GROUP_SKIP.has(t.name)),
+    tool('group_recommend', 'Titels die bij iedereen in de groep passen, met per persoon hoe goed (top, ok, mwah). kind "home": samen thuis kijken (nieuw, van iemands watchlist, aangevuld met ouder werk op hun diensten). "cinema": wat er draait bij Pathé, Vue en LUX. "new": alleen nieuw op de diensten.',
+      obj({ kind: { type: 'string', enum: ['home', 'cinema', 'new'] }, moods: { type: 'array', items: { type: 'string', enum: Object.keys(MOODS) } }, type: { type: 'string', enum: ['movie', 'tv', 'all'] }, max_runtime_minutes: { type: 'integer' }, count: { type: 'integer' },
+        without: { type: 'array', items: { type: 'string' }, description: 'Voornamen van groepsleden die niet meekijken' }, exclude: { type: 'array', items: { type: 'string', description: 'type:id' } } }), async ({ kind, moods, type, max_runtime_minutes, count, without, exclude }) => {
+        const away = (Array.isArray(without) ? without : []).map((x) => String(x).toLowerCase());
+        const users = group.users.filter((u) => !away.includes(db.nameOf(u).toLowerCase()));
+        const { results } = await groupPicks(users.length ? users : group.users, { kind: ['home', 'cinema', 'new'].includes(kind) ? kind : 'home', mood: moods || 'verras', type: type || 'all', maxRuntime: Number(max_runtime_minutes) || null,
+          count: Math.min(Math.max(Number(count) || 4, 1), 8), exclude: Array.isArray(exclude) ? exclude.map(String) : [] });
+        return { results: results.map((m) => ({ ...brief(note(m)), genres: m.genreNames, runtime_minutes: m.runtime, on_services: m.services.map(serviceName), when: m.when || undefined, why: m.reason,
+          fits: Object.fromEntries(m.by.map((x) => [x.name, x.wants ? `${x.level}, staat op de watchlist` : x.level])), overview: (m.overview || '').slice(0, 180) })),
+          ...(results.length ? {} : { note: 'Niets gevonden dat bij iedereen past en dat niemand al zag.' }) };
+      }),
+    tool('group_watchlist', 'De watchlists van de groep samen: per titel wie hem wil zien en wie hem al gezien heeft.', obj({}), () => ({ items: groupWatchlist(group.users).slice(0, 40).map((m) => ({ ...brief(note(m)), wanted_by: m.wants.map(nameOf), seen_by: m.seen.map(nameOf) })) })),
+    tool('start_vote', 'Start in de groep een stemming over twee tot zes titels. Er komt een bericht met knoppen; de app telt de stemmen.', obj({ titles: { type: 'array', items: obj(ref, ['type', 'id']) } }, ['titles']), async ({ titles }) => {
+      const list = titleList(titles).slice(0, 6);
+      if (list.length < 2) throw new Error('minstens twee titels nodig');
+      await hooks.startVote(list);
+      return { ok: true };
+    }),
+    tool('ask_verdicts', 'De groep heeft deze titel samen gezien: stuur een bericht waarin iedereen zijn eigen oordeel kan tikken.', obj(ref, ['type', 'id']), async (input) => { await hooks.askVerdicts(titleRef(input)); return { ok: true }; }),
+  ];
+}
 function toolsFor(user, hooks, touched) {
   const note = (m) => { if (m?.id) touched.set(`${m.type}:${m.id}`, m.title); return m; };
   const status = (type, id) => {
@@ -53,7 +88,7 @@ function toolsFor(user, hooks, touched) {
     try { return JSON.stringify(await run(input || {})); } catch (err) { console.error(`tool ${name}:`, err.message); return JSON.stringify({ error: `Mislukt: ${err.message}` }); }
   } });
 
-  return [
+  const tools = [
     tool('get_taste_profile', 'Het smaakprofiel van de gebruiker: favoriete genres, thema\'s, makers en acteurs, plus recente favorieten en afknappers en de gekozen streamingdiensten. Gebruik dit als je wilt uitleggen of beredeneren wat bij deze persoon past.', obj({}), async () => {
       const { profile } = await feed(user);
       const rated = db.getRatings(user.id);
@@ -142,10 +177,12 @@ function toolsFor(user, hooks, touched) {
     tool('set_tip_schedule', 'Stel in hoe vaak de bot uit zichzelf een tip stuurt: off (nooit), weekly (vrijdag eind van de middag) of daily (elke dag begin van de avond).',
       obj({ mode: { type: 'string', enum: db.NOTIFY_MODES } }, ['mode']), ({ mode }) => { if (!db.NOTIFY_MODES.includes(mode)) throw new Error('mode moet off, weekly of daily zijn'); db.setNotify(user.id, mode); return { ok: true, mode }; }),
   ];
+  return { note, tool, tools };
 }
 
-function contextLine(user, via = 'telegram') {
+function contextLine(user, via = 'telegram', group = null) {
   const now = new Intl.DateTimeFormat('nl-NL', { timeZone: TIP_TIMEZONE, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date());
+  if (group) return `[context van de app: het is ${now}; groepschat "${group.title || 'zonder naam'}"; leden: ${group.users.map((u) => db.nameOf(u)).join(', ')}; diensten samen: ${groupServices(group.users).map(serviceName).join(', ') || 'geen gekozen'}; dit bericht is van ${db.nameOf(user)}]`;
   const fresh = db.userById(user.id) || user;
   return `[context van de app: het is ${now}; gesprek via ${via === 'web' ? 'de website' : 'Telegram'}; diensten: ${db.getServices(fresh).map(serviceName).join(', ') || 'geen gekozen'}; watchlist: ${db.getWatchlist(user.id).length} titels; archief: ${db.getArchive(user.id).length} gezien, waarvan ${db.getRatings(user.id).length} beoordeeld]`;
 }
@@ -153,21 +190,43 @@ function contextLine(user, via = 'telegram') {
 export const chatEnabled = LLM.enabled;
 
 class LlmError extends Error { constructor(status, message) { super(message); this.status = status; } }
-/** Bij drukte (429) of een storing (5xx) twee keer opnieuw proberen, met een korte pauze; daarna geeft complete de fout door. */
+const pause = (attempt) => new Promise((r) => setTimeout(r, (attempt + 1) * (Number(process.env.LLM_RETRY_MS) || 2500)));
+const temporary = (err) => err.status === 429 || err.status >= 500 || err.name === 'TimeoutError' || err instanceof TypeError; // TypeError: fetch kon geen verbinding maken
+/**
+ * Vraagt het eerste taalmodel; bereikt dat zijn limiet of geeft het geen antwoord, dan springt de volgende aanbieder in.
+ * Lukt het bij niemand door drukte of een storing, dan na een korte pauze nog twee keer; daarna geeft het de (eerste) fout door.
+ */
 async function complete(messages, tools) {
+  const skip = new Set();
   for (let attempt = 0; ; attempt++) {
-    try { return await completeOnce(messages, tools); } catch (err) {
-      const retry = (err.status === 429 || err.status >= 500 || err.name === 'TimeoutError') && attempt < 2;
-      if (!retry) throw err;
-      await new Promise((r) => setTimeout(r, (attempt + 1) * (Number(process.env.LLM_RETRY_MS) || 2500)));
+    let first = null;
+    for (const llm of LLM.chain) {
+      if (skip.has(llm)) continue;
+      try { return { ...await completeOnce(llm, messages, tools), llm }; } catch (err) {
+        first ??= err;
+        err.llm = llm;
+        if (!temporary(err)) skip.add(llm); // verkeerde sleutel of onbekend model: opnieuw proberen heeft geen zin
+        if (LLM.chain.length > 1) console.error(`${llm.provider} (${llm.model}) antwoordt niet:`, err.status || '', err.message);
+      }
     }
+    if (attempt >= 2 || skip.size === LLM.chain.length) throw first;
+    await pause(attempt);
   }
 }
-async function completeOnce(messages, tools) {
-  const res = await fetch(`${LLM.baseUrl}/chat/completions`, {
+/** Tool-aanroepen van de ene aanbieder snapt de andere niet altijd (Gemini wil er bijvoorbeeld zijn eigen handtekening bij): geef ze dan als gewone tekst mee. */
+function portable(messages, llm) {
+  const foreign = messages.some((m) => m.tool_calls && m.llm !== llm), names = new Map();
+  return messages.map(({ llm: _, ...m }) => {
+    if (!foreign) return m;
+    if (m.tool_calls) { m.tool_calls.forEach((c) => names.set(c.id, c.function?.name)); return { role: 'assistant', content: `${m.content || ''}\n(ik vroeg op: ${m.tool_calls.map((c) => `${c.function?.name} ${c.function?.arguments || ''}`).join('; ')})`.trim() }; }
+    return m.role === 'tool' ? { role: 'user', content: `[antwoord van de app op ${names.get(m.tool_call_id) || 'een tool'}: ${m.content}]` } : m;
+  });
+}
+async function completeOnce(llm, messages, tools) {
+  const res = await fetch(`${llm.baseUrl}/chat/completions`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${LLM.apiKey}` },
-    body: JSON.stringify({ model: LLM.model, messages, temperature: 0.4, ...(tools.length ? { tool_choice: 'auto', tools: tools.map(({ name, description, parameters }) => ({ type: 'function', function: { name, description, ...(Object.keys(parameters.properties).length ? { parameters } : {}) } })) } : {}) }),
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${llm.apiKey}` },
+    body: JSON.stringify({ model: llm.model, messages: portable(messages, llm), temperature: 0.4, ...(tools.length ? { tool_choice: 'auto', tools: tools.map(({ name, description, parameters }) => ({ type: 'function', function: { name, description, ...(Object.keys(parameters.properties).length ? { parameters } : {}) } })) } : {}) }),
     signal: AbortSignal.timeout(60e3),
   });
   const data = await res.json().catch(() => ({}));
@@ -185,11 +244,17 @@ const locks = new Map();
  * Eén beurt in het gesprek. hooks.showCards(cards) toont kaarten met knoppen (in Telegram of op de website).
  * via: 'telegram' | 'web'. Geeft de tekst terug die naar de gebruiker moet.
  */
-export function chat(user, text, hooks, { via = 'telegram' } = {}) {
-  const job = (locks.get(user.id) || Promise.resolve()).then(() => turn(user, text, hooks, via));
+export const chat = (user, text, hooks, { via = 'telegram' } = {}) => queued(user.id, () => turn(user, text, hooks, { via }));
+/**
+ * Een beurt in een groepschat. group: { chatId, title, users }. De groep heeft een eigen gesprek; privégesprekken blijven privé.
+ * hooks: showCards(cards), startVote([{ type, id }]), askVerdicts({ type, id }).
+ */
+export const groupChat = (user, text, hooks, group) => queued(`groep:${group.chatId}`, () => turn(user, text, hooks, { via: 'telegram', group }));
+function queued(id, run) {
+  const job = (locks.get(id) || Promise.resolve()).then(run);
   const settled = job.then(() => {}, () => {});
-  locks.set(user.id, settled);
-  settled.then(() => { if (locks.get(user.id) === settled) locks.delete(user.id); });
+  locks.set(id, settled);
+  settled.then(() => { if (locks.get(id) === settled) locks.delete(id); });
   return job;
 }
 
@@ -200,18 +265,20 @@ const stripRefs = (s) => String(s || '').replace(REFS, '');
 /** Wat van een kaart bewaard wordt om hem later op de website opnieuw te tonen. */
 const keepCard = (m) => ({ type: m.type, id: m.id, title: m.title, year: m.year, poster: m.poster, rating: m.rating, reason: m.reason, services: m.services || [], runtime: m.runtime || null, overview: (m.overview || '').slice(0, 300), cinema: m.cinema || undefined });
 
-async function turn(user, text, hooks, via) {
-  const history = db.getChat(user.id);
+async function turn(user, text, hooks, { via, group = null }) {
+  const history = group ? db.getGroupChat(group.chatId) : db.getChat(user.id);
   const touched = new Map();
   const shown = [];
-  const tools = toolsFor(user, { showCards: async (cards) => { shown.push(...cards.map(keepCard)); await hooks.showCards(cards); } }, touched);
-  const messages = [{ role: 'system', content: SYSTEM }, ...history.map(({ role, content }) => ({ role, content })), { role: 'user', content: `${contextLine(user, via)}\n\n${text}` }];
+  const own = { ...hooks, showCards: async (cards) => { shown.push(...cards.map(keepCard)); await hooks.showCards(cards); } };
+  const tools = group ? groupToolsFor(user, group, own, touched) : toolsFor(user, own, touched).tools;
+  const said = group ? `${db.nameOf(user)}: ${text}` : text;
+  const messages = [{ role: 'system', content: group ? `${SYSTEM}\n\n${GROUP}` : SYSTEM }, ...history.map(({ role, content }) => ({ role, content })), { role: 'user', content: `${contextLine(user, via, group)}\n\n${said}` }];
   let reply = '';
   try {
     for (let round = 0; round < 10; round++) {
       const message = await complete(messages, tools);
       const calls = message.tool_calls || [];
-      messages.push({ role: 'assistant', content: message.content ?? null, ...(calls.length ? { tool_calls: calls } : {}) });
+      messages.push({ role: 'assistant', content: message.content ?? null, ...(calls.length ? { tool_calls: calls, llm: message.llm } : {}) });
       if (!calls.length) { reply = clean(message.content); break; }
       for (const call of calls) {
         const tool = tools.find((t) => t.name === call.function?.name);
@@ -222,17 +289,19 @@ async function turn(user, text, hooks, via) {
       }
     }
   } catch (err) {
-    console.error(`taalmodel-fout (${LLM.provider}, ${LLM.model}):`, err.status || '', err.message);
+    const llm = err.llm || LLM.chain[0];
+    console.error(`taalmodel-fout (${llm.provider}, ${llm.model}):`, err.status || '', err.message);
     // Gemini meldt een foute sleutel met 400 in plaats van 401.
-    if (err.status === 401 || err.status === 403 || (err.status === 400 && /api.?key|auth/i.test(err.message))) return `⚠️ De sleutel voor ${LLM.provider} wordt niet geaccepteerd. Controleer hem in .env.local.`;
+    if (err.status === 401 || err.status === 403 || (err.status === 400 && /api.?key|auth/i.test(err.message))) return `⚠️ De sleutel voor ${llm.provider} wordt niet geaccepteerd. Controleer hem in .env.local.`;
     if (err.status === 429) return '⚠️ De gratis limiet van het taalmodel is even bereikt. Probeer het over een minuutje opnieuw, of gebruik /vanavond en /tips: die werken altijd.';
-    if (err.status === 404 || err.status === 400) return `⚠️ Het model "${LLM.model}" werkt niet (meer) bij ${LLM.provider}. Zet een ander model in LLM_MODEL in .env.local. Intussen werken /vanavond en /tips gewoon.`;
+    if (err.status === 404 || err.status === 400) return `⚠️ Het model "${llm.model}" werkt niet (meer) bij ${llm.provider}. Zet een ander model in LLM_MODEL in .env.local. Intussen werken /vanavond en /tips gewoon.`;
     return '⚠️ Het taalmodel geeft nu geen antwoord. Probeer het zo nog eens, of gebruik /vanavond en /tips.';
   }
   if (!reply) reply = touched.size ? 'Gedaan.' : 'Daar kwam ik niet uit. Kun je het anders vragen?';
   // Alleen tekst bewaren; de titels van deze beurt gaan als notitie mee, zodat "zet die tweede erop" de volgende keer nog werkt.
   const refs = [...touched].slice(-14).map(([k, title]) => `${title} (${k})`).join('; ');
-  db.setChat(user.id, [...history, { role: 'user', content: text, via },
+  const save = group ? (m) => db.setGroupChat(group.chatId, m) : (m) => db.setChat(user.id, m);
+  save([...history, { role: 'user', content: said, via },
     { role: 'assistant', content: refs ? `${reply}\n[titels uit deze beurt: ${refs}]` : reply, via, ...(shown.length ? { cards: shown } : {}) }].slice(-16));
   return reply;
 }

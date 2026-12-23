@@ -91,8 +91,9 @@ async function buildProfile(user) {
 }
 
 // --- 2. kandidaten + 3. score ---
-async function buildPool(user) {
-  const selected = db.getServices(user);
+/** services: andere diensten dan die van de gebruiker zelf; extra: titels die sowieso bekeken moeten worden (allebei voor een groep). */
+async function buildPool(user, { services = null, extra = [] } = {}) {
+  const selected = services || db.getServices(user);
   const warn = (what) => (err) => { console.error(`${what} mislukt:`, err.message); return null; };
   const [p, names, freshList, cinemaList] = await Promise.all([buildProfile(user), genreNames().catch(() => ({})),
     newOnServices(selected, { days: FRESH_DAYS }).catch(warn('nieuw-op-diensten (JustWatch)')), cinemaProgramme().catch(warn('bioscoopprogramma'))]);
@@ -157,6 +158,8 @@ async function buildPool(user) {
   }
   for (const m of watchlist) { const c = cands.get(key(m)); if (c) c.tags.add('watchlist'); else cands.set(key(m), { m: { ...m, genres: [], votes: null, overview: '' }, rec: 0, seed: null, seedW: 0, tags: new Set(['watchlist']), person: null, contribs: [] }); }
 
+  for (const m of extra) add({ ...m, genres: [], votes: null, overview: '' }, { tag: 'want' });
+
   // Voorselectie op lijstgegevens; alleen voor de kanshebbers halen we details op (diensten, thema's, makers, speelduur).
   // "Lijkt op": meerdere seeds tellen met afnemende meerwaarde; schaal op het 90e percentiel i.p.v. de uitschieter.
   for (const c of cands.values()) c.rec = aggregateRec(c.contribs);
@@ -167,7 +170,7 @@ async function buildPool(user) {
   const solid = (m) => (m.rating ? (m.votes == null ? m.rating : (m.votes * m.rating + 200 * 6.7) / (m.votes + 200)) : null);
   const quality = (m) => { const r = solid(m); return r == null ? -0.5 : clamp((r - 7) / 1.2, -1.5, 1); };
   const readable = (m) => { const letters = m.title.match(/\p{L}/gu) || []; return letters.length === 0 || letters.filter((ch) => /[A-Za-zÀ-ÿ]/.test(ch)).length / letters.length > 0.6; }; // niet-vertaalde titels in een ander schrift overslaan
-  const all = [...cands.values()].filter((c) => c.tags.has('watchlist') || c.tags.has('fresh') || c.tags.has('cinema') || ((c.m.votes == null || c.m.votes >= 60) && (solid(c.m) ?? 0) >= 6.3 && readable(c.m)));
+  const all = [...cands.values()].filter((c) => c.tags.has('watchlist') || c.tags.has('want') || c.tags.has('fresh') || c.tags.has('cinema') || ((c.m.votes == null || c.m.votes >= 60) && (solid(c.m) ?? 0) >= 6.3 && readable(c.m)));
   for (const c of all) c.pre = 1.3 * clamp(c.rec / maxRec) + genreScore(c.m.genres) + 0.8 * quality(c.m) + 0.25 * p.aff(`d:${decadeOf(c.m.year)}`) - popPen(c.m);
   all.sort((a, b) => b.pre - a.pre);
   const chosen = new Set(all.slice(0, 110));
@@ -175,6 +178,7 @@ async function buildPool(user) {
   // Alles wat nieuw is op je diensten of in de bioscoop draait wordt altijd volledig bekeken: daar gaan de tips over.
   all.filter((c) => c.tags.has('fresh')).slice(0, 250).forEach((c) => chosen.add(c));
   all.filter((c) => c.tags.has('cinema')).slice(0, 80).forEach((c) => chosen.add(c));
+  all.filter((c) => c.tags.has('want')).slice(0, 120).forEach((c) => chosen.add(c));
   const picked = [...chosen];
   const fulls = await mapPool(picked, 8, (c) => full(c.m.type, c.m.id));
   const allKeys = SERVICES.map((s) => s.key);
@@ -218,7 +222,7 @@ async function buildPool(user) {
       type: m.type, id: m.id, title: m.title, year: m.year, poster: m.poster, rating: m.rating, votes: m.votes, overview: m.overview,
       genres: canon(m.genres), genreNames: m.genres.map((g) => names[g]).filter(Boolean).slice(0, 3), runtime: runtimeOf(f),
       services, elsewhere: !services.length && servicesFor(f, allKeys).length > 0, available: !selected.length || services.length > 0,
-      reason, peopleReason, score, collection: coll, gScore, pScore, tags: c.tags, seed: c.seed && c.rec > 0 ? c.seed : null, onList: onList.has(key(m)),
+      reason, personal: !!(seasonReason || sequel.reason || (c.seed && c.rec > 0 && c.seedW / maxRec > 0.25) || maker || likedGenres.length), peopleReason, score, collection: coll, gScore, pScore, tags: c.tags, seed: c.seed && c.rec > 0 ? c.seed : null, onList: onList.has(key(m)),
       addedAt: c.addedAt || null, season, released, recent: !!released && released >= isoDaysAgo(RECENT_DAYS), followUp: !!seasonReason, cinema: c.cinema || null, soon: c.soon || false,
     });
   });
@@ -236,19 +240,20 @@ async function buildPool(user) {
 
 // De pool is duur om te bouwen en verandert alleen als je archief, watchlist of diensten veranderen.
 const pools = new Map();
-function pool(user) {
+function pool(user, opts = {}) {
   const fresh = db.userById(user.id) || user;
-  const sig = JSON.stringify([db.getArchive(fresh.id).map((r) => [r.type, r.id, r.score]), db.getHidden(fresh.id).map(key), db.getWatchlist(fresh.id).map(key), db.getServices(fresh), dayNumber(), justWatchStatus().at, justWatchStatus().days, Object.values(cinemaStatus()).map((x) => x.at)]);
-  const hit = pools.get(fresh.id);
+  const slot = `${fresh.id}${opts.services ? ':groep' : ''}`;
+  const sig = JSON.stringify([opts.services, opts.extra?.map(key), db.getArchive(fresh.id).map((r) => [r.type, r.id, r.score]), db.getHidden(fresh.id).map(key), db.getWatchlist(fresh.id).map(key), db.getServices(fresh), dayNumber(), justWatchStatus().at, justWatchStatus().days, Object.values(cinemaStatus()).map((x) => x.at)]);
+  const hit = pools.get(slot);
   if (hit && hit.sig === sig && hit.at > Date.now() - 20 * 60e3) return hit.promise;
-  const promise = buildPool(fresh);
-  pools.set(fresh.id, { sig, at: Date.now(), promise });
-  promise.catch(() => pools.delete(fresh.id));
-  if (pools.size > 200) pools.delete(pools.keys().next().value);
+  const promise = buildPool(fresh, opts);
+  pools.set(slot, { sig, at: Date.now(), promise });
+  promise.catch(() => pools.delete(slot));
+  if (pools.size > 40) pools.delete(pools.keys().next().value);
   return promise;
 }
 
-const card = ({ score, gScore, pScore, tags, seed, genres, votes, peopleReason, followUp, collection, ...m }) => m;
+const card = ({ score, personal, gScore, pScore, tags, seed, genres, votes, peopleReason, followUp, collection, ...m }) => m;
 const byType = (items, type) => (type === 'movie' || type === 'tv' ? items.filter((c) => c.type === type) : items);
 
 const fmtDay = (iso) => new Date(iso).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short', timeZone: 'Europe/Amsterdam' });
@@ -418,4 +423,106 @@ export async function calibrate(user) {
   const out = [];
   for (let i = 0; i < Math.max(lists.movie.length, lists.tv.length); i++) for (const t of ['movie', 'tv']) if (lists[t][i]) out.push(lists[t][i]);
   return out.filter((m) => !known.has(key(m))).slice(0, 80);
+}
+
+// --- samen: een groep vrienden ---
+/** Diensten van iedereen bij elkaar: heeft één van jullie hem, dan kunnen jullie daar kijken. */
+export const groupServices = (users) => { const have = new Set(users.flatMap((u) => db.getServices(u))); return SERVICES.map((s) => s.key).filter((k) => have.has(k)); };
+
+/** Watchlists van iedereen samen: per titel wie hem wil zien en wie hem al zag; wat de meesten willen eerst. */
+export function groupWatchlist(users) {
+  const out = new Map();
+  for (const u of users) for (const m of db.getWatchlist(u.id)) {
+    const x = out.get(key(m)) || out.set(key(m), { ...m, wants: [], seen: [] }).get(key(m));
+    x.wants.push(u.id);
+    x.added_at = Math.max(x.added_at, m.added_at);
+  }
+  for (const u of users) for (const r of db.getArchive(u.id)) out.get(key(r))?.seen.push(u.id);
+  return [...out.values()].sort((a, b) => a.seen.length - b.seen.length || b.wants.length - a.wants.length || b.added_at - a.added_at);
+}
+
+/**
+ * Titels gescoord voor iedereen tegelijk. Alleen wat niemand zag of verborg blijft over. De score is het gemiddelde met extra gewicht
+ * voor wie er het minst mee heeft: liever drie keer "leuk" dan één keer "geweldig" en twee keer zuchten.
+ */
+async function groupPool(users) {
+  const services = groupServices(users);
+  const extra = [...new Map(users.flatMap((u) => db.getWatchlist(u.id)).map(({ type, id, title, year, poster, rating }) => [`${type}:${id}`, { type, id, title, year, poster, rating }])).values()]
+    .sort((a, b) => a.id - b.id);
+  const pools = [];
+  for (const u of users) pools.push(await pool(u, { services, extra })); // na elkaar: de details van de titels komen dan uit de cache van de vorige
+  const rest = pools.slice(1).map((p) => new Map(p.items.map((c) => [key(c), c])));
+  const items = [];
+  for (const first of pools[0]?.items || []) {
+    const each = [first, ...rest.map((m) => m.get(key(first)))];
+    if (each.some((c) => !c)) continue;                                               // iemand zag hem al of wil hem niet
+    if (each.some((c) => c.followUp) && !each.every((c) => c.followUp)) continue;     // seizoen 5 is niets voor wie seizoen 1 nog moet zien
+    const by = each.map((c, i) => {
+      const above = c.score - tasteThreshold(pools[i].profile.conf ?? 0);
+      return { user: users[i].id, name: db.nameOf(users[i]), wants: c.onList, above, level: above >= 0.7 ? 'top' : above >= 0 ? 'ok' : above >= -0.5 ? 'mwah' : 'nee' };
+    });
+    const above = by.map((x) => x.above), wants = by.filter((x) => x.wants).length;
+    const best = by.map((x, i) => [x.above + (each[i].personal ? 1 : 0), i]).sort((a, b) => b[0] - a[0])[0][1];
+    items.push({ ...first, tags: new Set(each.flatMap((c) => [...c.tags])), onList: wants > 0, by, wants,
+      score: 0.65 * above.reduce((s, x) => s + x, 0) / above.length + 0.35 * Math.min(...above) + 0.6 * (wants / users.length),
+      gScore: Math.min(...each.map((c) => c.gScore)), seed: each[best].seed, forUser: each[best].personal ? by[best].name : null, reason: each[best].reason });
+  }
+  items.sort((a, b) => b.score - a.score);
+  return { items, services };
+}
+/** Goed genoeg om samen te kijken: voor niemand een straf, en gemiddeld boven ieders lat (of iemand zette hem zelf op de lijst). */
+const fitsGroup = (c) => c.by.every((x) => x.level !== 'nee') && (c.wants > 0 || c.by.reduce((s, x) => s + x.above, 0) >= 0);
+/** "Omdat je Heat geweldig vond" → "Bors vond Heat geweldig". */
+const reasonFor = (reason, name) => reason.replace(/^Omdat je (.+) (geweldig|leuk) vond$/, (_, t, v) => `${name} vond ${t} ${v}`).replace(/^Omdat je (.+) zag$/, (_, t) => `${name} zag ${t}`)
+  .replace(/^Past bij je smaak: /, () => `Past bij ${name}: `).replace(/ (die|van wie) je /, (_, w) => ` ${w} ${name} `);
+const groupCard = ({ forUser, by, wants, ...c }) => ({ ...withWhen(c), reason: forUser && by.length > 1 ? reasonFor(c.reason, forUser) : c.reason,
+  by: by.map(({ above, ...x }) => x) });
+
+/**
+ * Tips voor een groep. kind: 'home' (vanavond op de bank: nieuw, van iemands watchlist, aangevuld met ouder werk dat bij iedereen past),
+ * 'all' (nieuw + bioscoop), 'new', 'cinema'. Stemmingen werken als bij `tonight`; bios en gloednieuw zijn filters.
+ */
+export async function groupPicks(users, { kind = 'home', mood = 'verras', type = 'all', maxRuntime = null, exclude = [], count = 4, recent = false } = {}) {
+  if (!users.length) return { results: [], services: [] };
+  const { items, services } = await groupPool(users);
+  const m = combineMoods(parseMoods(mood));
+  if (m.cinema) kind = 'cinema';
+  const recentOnly = recent || m.recentOnly, skip = new Set(exclude), today = ymd(Date.now());
+  const fit = (c) => (m.fit && c.genres.length ? c.genres.reduce((s, g) => s + (m.fit[g] || 0), 0) / c.genres.length : 0);
+  const ok = (kind === 'cinema' ? items : byType(items, type)).filter((c) => !skip.has(key(c)) && fitsGroup(c) && (!recentOnly || c.recent)
+    && !(maxRuntime && c.type === 'movie' && (!c.runtime || c.runtime > maxRuntime)) && !(m.fit && fit(c) < 0.3) && !c.genres.some((g) => m.avoid.includes(g)));
+  const rank = (c) => c.score + 2.2 * fit(c) + (kind === 'cinema' && nextShows(c.cinema, { limit: 1, day: today }).length ? 0.5 : 0);
+  const sorted = [...ok].sort((a, b) => rank(b) - rank(a));
+  const at = { home: (c) => c.available && (isFresh(c) || c.wants > 0), all: (c) => isFresh(c) || nowPlaying(c) || (c.wants > 0 && c.available), new: isFresh, cinema: nowPlaying }[kind];
+  const used = new Set(), limits = { perGenre: Math.max(2, count - 1), perSeed: 2 };
+  const results = pick(sorted.filter(at), count, used, limits);
+  // Drie mensen die veel gezien hebben houden weinig nieuws over: vul dan aan met ouder werk op jullie diensten.
+  if (kind === 'home' && results.length < count) results.push(...pick(sorted.filter((c) => c.available), count - results.length, used, limits));
+  return { results: results.map(groupCard), services };
+}
+/** Wat de bot uit zichzelf aan de groep meldt: nieuw, voor iedereen boven de lat en nog niet eerder gemeld. */
+export async function groupDigest(users, tipped, { limit = 3 } = {}) {
+  const { items } = await groupPool(users);
+  const done = new Set(tipped.map(key));
+  const ok = items.filter((c) => !done.has(key(c)) && (isFresh(c) || nowPlaying(c)) && c.by.every((x) => x.above >= 0) && c.by.some((x) => x.level === 'top'));
+  return pick(ok, limit, null, { perGenre: 2, perSeed: 1 }).map(groupCard);
+}
+/** Een zelfgekozen titel als kaart voor de groep (voor een eigen stemming). */
+export async function groupTitle(users, type, id) {
+  const f = await full(type, id), m = normalize(f, type);
+  const hit = type === 'movie' ? (await cinemaProgramme().catch(() => []))?.find((x) => x.id === id) : null;
+  return { ...m, overview: m.overview, runtime: runtimeOf(f), services: servicesFor(f, groupServices(users)), cinema: hit?.cinemas || null, when: hit ? whenLine({ cinema: hit.cinemas, soon: hit.soon }) : null, reason: '', by: [] };
+}
+/** Waar zijn jullie het over eens, en waarover niet? Alleen titels die minstens twee van jullie beoordeelden. */
+export function groupTaste(users) {
+  const all = new Map();
+  for (const u of users) for (const r of db.getRatings(u.id)) (all.get(key(r)) || all.set(key(r), { type: r.type, id: r.id, title: r.title, year: r.year, poster: r.poster, votes: [] }).get(key(r))).votes.push({ user: u.id, name: db.nameOf(u), score: r.score });
+  const shared = [...all.values()].filter((x) => x.votes.length >= 2);
+  const sum = (x) => x.votes.reduce((s, v) => s + v.score, 0), low = (x) => Math.min(...x.votes.map((v) => v.score)), high = (x) => Math.max(...x.votes.map((v) => v.score));
+  const pairs = users.flatMap((a, i) => users.slice(i + 1).map((b) => {
+    const both = shared.map((x) => [x.votes.find((v) => v.user === a.id), x.votes.find((v) => v.user === b.id)]).filter(([x, y]) => x && y);
+    return { names: [db.nameOf(a), db.nameOf(b)], count: both.length, match: both.length ? Math.round(100 * (1 - both.reduce((s, [x, y]) => s + Math.abs(x.score - y.score), 0) / (3 * both.length))) : null };
+  }));
+  return { shared: shared.length, pairs, loved: shared.filter((x) => low(x) >= 1).sort((a, b) => sum(b) - sum(a) || b.votes.length - a.votes.length).slice(0, 8),
+    split: shared.filter((x) => high(x) - low(x) >= 2).sort((a, b) => (high(b) - low(b)) - (high(a) - low(a))).slice(0, 5) };
 }

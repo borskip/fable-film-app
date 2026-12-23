@@ -2,23 +2,35 @@
 <html lang="nl">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Kijklijst – films & series</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
   <link rel="stylesheet" href="/style.css">
 </head>
-<body>
+<body class="starting">
   <header>
     <a class="brand" href="/">🎬 <span>Kijklijst</span></a>
-    <nav>
-      <button data-tab="foryou" class="active">Voor jou</button>
-      <button data-tab="discover">Zoeken</button>
-      <button data-tab="watchlist">Watchlist <span id="count" class="pill">0</span></button>
-      <button data-tab="archive">Archief <span id="acount" class="pill quiet">0</span></button>
-      <button data-tab="chat">💬 Chat</button>
+    <nav aria-label="Onderdelen">
+      <button data-tab="foryou" class="active"><i aria-hidden="true">✨</i><span>Voor jou</span></button>
+      <button data-tab="together"><i aria-hidden="true">👥</i><span>Samen</span></button>
+      <button data-tab="discover"><i aria-hidden="true">🔎</i><span>Zoeken</span></button>
+      <button data-tab="watchlist"><i aria-hidden="true">📋</i><span>Watchlist</span> <span id="count" class="pill">0</span></button>
+      <button data-tab="archive"><i aria-hidden="true">🗄</i><span>Archief</span> <span id="acount" class="pill quiet">0</span></button>
+      <button data-tab="chat"><i aria-hidden="true">💬</i><span>Chat</span></button>
     </nav>
     <button id="tg-open" class="ghost"><span class="dot" id="tg-dot"></span> <span class="tg-label">Telegram</span><span class="tg-short" aria-hidden="true">✈️</span></button>
   </header>
+
+  <section id="login" class="login" hidden>
+    <h1>🎬 Kijklijst</h1>
+    <p>Deze app is voor een vriendengroep. Vul de toegangscode in, of de persoonlijke code die je krijgt als je <code>/web</code> naar de bot stuurt.</p>
+    <form id="login-form">
+      <input id="login-code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="64" placeholder="Code" aria-label="Code" required>
+      <button class="btn">Naar binnen</button>
+    </form>
+    <p id="login-error" class="login-error" role="alert"></p>
+    <a id="login-bot" target="_blank" rel="noopener" hidden>Open de bot in Telegram</a>
+  </section>
 
   <main>
     <section id="foryou">
@@ -64,6 +76,31 @@
       </div>
       <p id="foryou-hint" class="hint-line"></p>
       <div id="feed"></div>
+    </section>
+
+    <section id="together" hidden>
+      <div id="t-intro"></div>
+      <div id="t-body">
+        <div class="tonight">
+          <div class="tonight-head">
+            <h3>👥 Samen kijken</h3>
+            <p>Titels die bij jullie allemaal passen en die niemand al zag: nieuw op jullie diensten, van iemands watchlist, of ouder werk dat goed uitkomt.</p>
+          </div>
+          <div class="chips" id="t-groups"></div>
+          <div class="panel-row"><span class="panel-label">Wie kijkt er?</span><div class="chips" id="t-members"></div></div>
+          <p id="t-hint" class="hint-line"></p>
+          <div class="panel-row"><span class="panel-label">Zin in</span><div class="chips" id="t-moods"></div></div>
+          <div class="tonight-opts">
+            <div class="filters" id="t-type"></div>
+            <div class="filters" id="t-len"></div>
+          </div>
+          <div class="t-actions"><button class="btn" id="t-search">🔎 Zoek titels voor ons</button><button class="btn subtle" id="t-vote" hidden></button></div>
+          <div id="t-picks" class="picks"></div>
+        </div>
+        <div id="t-taste"></div>
+        <h2>Jullie watchlists samen</h2>
+        <div id="t-list" class="grid"></div>
+      </div>
     </section>
 
     <section id="discover" hidden>

@@ -1,12 +1,15 @@
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, resolve, sep } from 'node:path';
-import { timingSafeEqual } from 'node:crypto';
-import { PORT, TG_SECRET, TG_TOKEN, TMDB_KEY, LLM } from './src/config.js';
+import { createHash } from 'node:crypto';
+import { PORT, TG_SECRET, TG_TOKEN, TMDB_KEY, LLM, ACCESS_CODE, PUBLIC_URL } from './src/config.js';
 import * as db from './src/db.js';
 import { search, trending, details } from './src/tmdb.js';
-import { handleUpdate, botUsername, setCommands } from './src/bot.js';
-import { feed, tonight, calibrate, MOODS } from './src/recommend.js';
+import { handleUpdate, setCommands } from './src/bot.js';
+import { startVote } from './src/group.js';
+import { botUsername, startReceiving, stopPolling } from './src/telegram.js';
+import { isMember, isAccessCode, telegramUser, tooManyTries, missed, safeEqual } from './src/auth.js';
+import { feed, tonight, calibrate, groupPicks, groupWatchlist, groupTaste, groupServices, MOODS } from './src/recommend.js';
 import { preview, commit } from './src/import.js';
 import { chat, chatEnabled, transcript } from './src/chat.js';
 import { startScheduler } from './src/notify.js';
@@ -23,22 +26,45 @@ const json = (res, status, body) => {
   res.end(JSON.stringify(body));
 };
 async function readJson(req) {
-  let raw = '';
-  for await (const chunk of req) { raw += chunk; if (raw.length > 1e6) throw new HttpError(413, 'Te groot'); }
-  try { return raw ? JSON.parse(raw) : {}; } catch { throw new HttpError(400, 'Ongeldige JSON'); }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) { size += chunk.length; if (size > 1e6) throw new HttpError(413, 'Te groot'); chunks.push(chunk); }
+  const raw = Buffer.concat(chunks).toString('utf8'); // pas aan het eind omzetten: een emoji kan over twee stukken verdeeld zijn
+  try { return (raw && JSON.parse(raw)) || {}; } catch { throw new HttpError(400, 'Ongeldige JSON'); }
 }
-const safeEqual = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
-/** Anonieme websessie via HttpOnly-cookie; maakt automatisch een gebruiker aan. */
+// --- wie is er ingelogd: een sessie in een HttpOnly-cookie ---
+const tokenOf = (req) => /(?:^|;\s*)uid=([\w-]+)/.exec(req.headers.cookie || '')?.[1];
+/** embedded: binnen Telegram (in de webversie is dat een iframe, en daar komt alleen een SameSite=None-cookie doorheen). */
+function setSession(req, res, token, { embedded = false } = {}) {
+  const secure = req.headers['x-forwarded-proto'] === 'https';
+  res.setHeader('set-cookie', `uid=${token}; Path=/; HttpOnly; SameSite=${embedded && secure ? 'None; Partitioned' : 'Lax'}; Max-Age=${token ? 31536000 : 0}${secure ? '; Secure' : ''}`);
+}
+const currentUser = (req) => { const token = tokenOf(req); return (token && db.userByToken(token)) || null; };
+/** De ingelogde gebruiker. Zonder toegangscode krijgt een nieuwe bezoeker vanzelf een account; mét code moet hij eerst inloggen. */
 function sessionUser(req, res) {
-  const token = /(?:^|;\s*)uid=([\w-]+)/.exec(req.headers.cookie || '')?.[1];
-  let user = token && db.userByToken(token);
-  if (!user) {
-    user = db.createWebUser();
-    const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
-    res.setHeader('set-cookie', `uid=${user.token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${secure}`);
+  const user = currentUser(req);
+  if (user && isMember(user)) return user;
+  if (ACCESS_CODE) throw new HttpError(401, 'Log eerst in.');
+  const made = db.createWebUser();
+  setSession(req, res, made.token);
+  return made.user;
+}
+/** Logt in als `target`. Stond er in deze browser al een los account met lijsten, dan gaan die mee. */
+function loginAs(req, res, target, opts) {
+  const old = currentUser(req);
+  if (old?.id !== target.id) {
+    if (old && !old.telegram_chat_id) db.mergeUsers(old.id, target.id); // de sessie verhuist mee
+    else { if (old) db.deleteSession(tokenOf(req)); setSession(req, res, db.createSession(target.id), opts); return; }
   }
-  return user;
+  setSession(req, res, tokenOf(req), opts);
+}
+const visitor = (req) => `web:${req.headers['fly-client-ip'] || req.socket.remoteAddress}`;
+/** Een andere website mag niet namens jou iets wijzigen. */
+function sameOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try { return [req.headers.host, req.headers['x-forwarded-host'], PUBLIC_URL && new URL(PUBLIC_URL).host].filter(Boolean).includes(new URL(origin).host); } catch { return false; }
 }
 function mediaRef(type, id) {
   if (!['movie', 'tv'].includes(type) || !/^\d{1,10}$/.test(String(id))) throw new HttpError(400, 'Ongeldige titel');
@@ -53,8 +79,10 @@ const state = async (user) => ({
   services: db.getServices(user),
   allServices: SERVICES.map(({ key, name }) => ({ key, name })),
   moods: Object.entries(MOODS).map(([key, m]) => ({ key, label: m.label })),
+  groups: db.groupsOf(user).map((g) => ({ id: String(g.chat_id), title: g.title || 'Groep', members: db.groupUsers(g.chat_id).map((u) => ({ id: u.id, name: db.nameOf(u), me: u.id === user.id, rated: db.getRatings(u.id).length })) })),
 });
-const fresh = (user) => state(db.userByToken(user.token));
+const fresh = (user) => state(db.userById(user.id));
+const digestOf = (x) => createHash('sha1').update(JSON.stringify(x)).digest('base64url');
 
 // Telegram-updates: per chat na elkaar afhandelen, en elke update maar één keer (Telegram stuurt opnieuw als het antwoord lang duurt).
 const queues = new Map(), seenUpdates = new Set();
@@ -64,7 +92,7 @@ function enqueue(update) {
     seenUpdates.add(update.update_id);
     if (seenUpdates.size > 2000) seenUpdates.delete(seenUpdates.values().next().value);
   }
-  const chat = update.message?.chat?.id ?? update.callback_query?.message?.chat?.id ?? 0;
+  const chat = (update.message ?? update.callback_query?.message ?? update.my_chat_member)?.chat?.id ?? 0;
   const job = (queues.get(chat) || Promise.resolve()).then(() => handleUpdate(update)).catch((err) => console.error('webhook-fout:', err.message));
   queues.set(chat, job);
   job.finally(() => { if (queues.get(chat) === job) queues.delete(chat); });
@@ -82,8 +110,62 @@ async function api(req, res, url) {
     return json(res, 200, { ok: true });
   }
 
+  if (route === 'GET /health') return json(res, 200, { ok: true });
+  if (req.method !== 'GET' && !sameOrigin(req)) throw new HttpError(403, 'Geen toegang');
+
+  if (route === 'POST /login') { // toegangscode, of de persoonlijke code/link uit /web
+    const { code } = await readJson(req), who = visitor(req);
+    if (tooManyTries(who)) throw new HttpError(429, 'Te veel pogingen. Probeer het over tien minuten opnieuw.');
+    const target = typeof code === 'string' ? db.redeemLoginCode(code) : null;
+    if (target) loginAs(req, res, target);
+    else if (isAccessCode(code)) {
+      let user = currentUser(req);
+      if (!user) { const made = db.createWebUser(); user = made.user; setSession(req, res, made.token); }
+      db.setMember(user.id);
+    } else { missed(who); throw new HttpError(403, 'Die code klopt niet of is verlopen.'); }
+    return json(res, 200, { ok: true });
+  }
+  if (route === 'POST /login/telegram') { // geopend binnen Telegram: Telegram zelf bewijst wie je bent
+    const from = telegramUser((await readJson(req)).initData);
+    if (!from) throw new HttpError(403, 'Telegram-aanmelding ongeldig of verlopen. Open de website opnieuw vanuit de bot.');
+    const target = db.userForTelegram(from);
+    if (!isMember(target)) throw new HttpError(403, 'Stuur de bot eerst de toegangscode.');
+    loginAs(req, res, target, { embedded: true });
+    return json(res, 200, { ok: true });
+  }
+  if (route === 'GET /login') return json(res, 200, { bot: await botUsername() });
+  if (route === 'POST /logout') {
+    if (tokenOf(req)) db.deleteSession(tokenOf(req));
+    setSession(req, res, '');
+    return json(res, 200, { ok: true });
+  }
+
   const user = sessionUser(req, res);
-  if (route === 'GET /state') return json(res, 200, await state(user));
+  if (route === 'GET /state') { // de website peilt dit steeds: is er niets veranderd, dan is een kort antwoord genoeg
+    const data = await state(user), version = digestOf(data);
+    return json(res, 200, url.searchParams.get('v') === version ? { unchanged: true } : { ...data, version });
+  }
+  const grp = /^\/groups\/(-?\d{1,20})\/(picks|overview|vote)$/.exec(path);
+  if (grp) {
+    const group = db.groupsOf(user).find((g) => String(g.chat_id) === grp[1]);
+    if (!group) throw new HttpError(404, 'Je zit niet (meer) in deze groep.');
+    const users = db.groupUsers(group.chat_id);
+    if (grp[2] === 'overview' && req.method === 'GET') return json(res, 200, { watchlist: groupWatchlist(users).slice(0, 200), taste: groupTaste(users), services: groupServices(users) });
+    if (req.method !== 'POST') throw new HttpError(405, 'Niet toegestaan');
+    const body = await readJson(req);
+    const ids = Array.isArray(body.members) ? body.members : users.map((u) => u.id);
+    const who = users.filter((u) => ids.includes(u.id));
+    if (!who.length) throw new HttpError(400, 'Kies wie er meekijkt.');
+    if (grp[2] === 'picks') {
+      const { results } = await groupPicks(who, { mood: Array.isArray(body.moods) ? body.moods.map(String).slice(0, 10) : [], type: String(body.type || 'all'), count: 6,
+        maxRuntime: Number.isInteger(body.maxRuntime) && body.maxRuntime > 0 ? body.maxRuntime : null, exclude: Array.isArray(body.exclude) ? body.exclude.map(String).slice(0, 100) : [] });
+      return json(res, 200, { results });
+    }
+    const refs = (Array.isArray(body.titles) ? body.titles : []).slice(0, 6).map((t) => mediaRef(t?.type, t?.id)).map(([type, id]) => ({ type, id }));
+    if (new Set(refs.map((r) => `${r.type}:${r.id}`)).size < 2) throw new HttpError(400, 'Kies minstens twee titels.');
+    await startVote(group.chat_id, refs, who.map((u) => u.telegram_chat_id));
+    return json(res, 200, { ok: true });
+  }
   if (route === 'GET /search') {
     const query = (url.searchParams.get('q') || '').trim().slice(0, 100);
     return json(res, 200, { results: query ? await search(query) : await trending() });
@@ -172,7 +254,8 @@ async function serveStatic(req, res, url) {
   const file = join(PUBLIC, pathname === '/' ? 'index.html' : pathname);
   if (!file.startsWith(PUBLIC + sep)) throw new HttpError(403, 'Geen toegang');
   const data = await readFile(file).catch(() => { throw new HttpError(404, 'Niet gevonden'); });
-  res.writeHead(200, { 'content-type': MIME[extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache' });
+  res.writeHead(200, { 'content-type': MIME[extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
+    'content-security-policy': "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://image.tmdb.org; frame-ancestors 'self' https://web.telegram.org" });
   res.end(req.method === 'HEAD' ? undefined : data);
 }
 
@@ -192,11 +275,20 @@ server.listen(PORT, () => {
   if (!TG_TOKEN) console.warn('⚠️  Geen Telegram-token gevonden in .env.local – de bot werkt niet.');
   else if (!LLM.enabled) console.warn('ℹ️  Geen sleutel voor een taalmodel in .env.local (bijv. GROQ_API_KEY) – de bot werkt met commando\'s en knoppen, zonder vrij chatten.');
   else console.log(`💬 Chatten in Telegram via ${LLM.provider}, model ${LLM.model}`);
+  if (!ACCESS_CODE) console.warn('⚠️  Geen ACCESS_CODE ingesteld: iedereen die de bot of de website vindt kan hem gebruiken. Zet er een in .env.local voor jou en je vrienden.');
+  else if (!/^[\w-]{4,64}$/.test(ACCESS_CODE)) console.warn('⚠️  Gebruik in ACCESS_CODE alleen letters, cijfers, - en _ (4 tot 64 tekens), anders werkt de uitnodigingslink in Telegram niet.');
   startScheduler();
-  if (TG_TOKEN && !process.env.TELEGRAM_API_BASE) setCommands().catch((err) => console.error('commandomenu instellen mislukt:', err.message));
+  startReceiving(enqueue).then((how) => { if (TG_TOKEN) console.log(`📨 Telegram-berichten: ${how}`); }).catch((err) => console.error('Telegram-berichten ontvangen lukt niet:', err.message));
+  if (TG_TOKEN && process.env.TELEGRAM_MODE !== 'off') setCommands().catch((err) => console.error('commandomenu instellen mislukt:', err.message));
   // Bronnen voor "nieuw op je diensten" en "in de bioscoop" alvast ophalen, en elke drie uur verversen.
   const warm = () => { refreshJustWatch(); cinemaProgramme().catch(() => {}); };
   warm();
   setInterval(warm, 3 * 36e5).unref();
 });
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(() => { db.db.close(); process.exit(0); }));
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => {
+  stopPolling();
+  const done = () => { try { db.db.close(); } catch { /* al dicht */ } process.exit(0); };
+  server.close(done);
+  server.closeIdleConnections();
+  setTimeout(done, 5000).unref(); // een gesprek dat nog loopt krijgt vijf seconden
+});

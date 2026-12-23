@@ -11,13 +11,15 @@ const state = {
   cal: null,                                   // wachtrij met bekende titels om te beoordelen
   afilter: 'all', aquery: '', alimit: 60,
   imp: { step: 'paste', text: '', fallback: 2, items: [], busy: false },
+  groups: [], version: null,
+  duo: { group: null, away: [], moods: [], type: 'all', len: 0, picks: null, shown: [], chosen: [], loading: false, error: null, overview: null, loaded: null },
   chat: { enabled: false, version: 0 }, convo: { loaded: 0, messages: [], busy: false },
 };
-let snapshot = '';
 
 async function api(method, path, body) {
   const res = await fetch(`/api${path}`, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body && JSON.stringify(body) });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401) showLogin();
   if (!res.ok) throw new Error(data.error || 'Er ging iets mis');
   return data;
 }
@@ -61,29 +63,32 @@ function mainButtons(m, ctx) {
     <button class="btn icon" data-act="unarchive" title="Uit archief verwijderen" aria-label="Uit archief verwijderen">🗑</button>`;
   return `<button class="btn ${item ? 'on' : ''}" data-act="${item ? 'remove' : 'add'}">${item ? '✓ Op watchlist' : '+ Watchlist'}</button>`;
 }
-/** ctx: 'search' | 'list' | 'rec' | 'cal' | 'arch' */
+const LEVEL = { top: '🔥', ok: '👍', mwah: '😐', nee: '👎' };
+/** Voor wie in de groep is dit iets? */
+const forWho = (m) => (m.by?.length ? `<div class="by">${m.by.map((x) => `<span title="${{ top: 'Helemaal iets voor', ok: 'Past bij', mwah: 'Mwah voor', nee: 'Niets voor' }[x.level]} ${esc(x.name)}">${LEVEL[x.level]} ${esc(x.name)}${x.wants ? ' 📌' : ''}</span>`).join('')}</div>` : '');
+/** ctx: 'search' | 'list' | 'rec' | 'cal' | 'arch' | 'group' */
 function card(m, ctx) {
   const when = ctx === 'arch' && m.seen_at ? new Date(m.seen_at).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short', year: 'numeric' }) : null;
   return `<article class="card" data-key="${key(m)}" data-ctx="${ctx}" ${m.overview ? `title="${esc(m.overview.slice(0, 300))}"` : ''}>
     ${posterHtml(m, ctx)}
     <div class="info">
       <div><div class="title" title="${esc(m.title)}">${esc(m.title)}</div><div class="year">${esc(m.year || '—')}${when ? ` · gezien ${when}` : ''}</div>
-        ${m.when ? `<div class="when">${esc(m.when)}</div>` : ''}${m.reason ? `<div class="reason">${esc(m.reason)}</div>` : ''}</div>
+        ${m.when ? `<div class="when">${esc(m.when)}</div>` : ''}${m.reason ? `<div class="reason">${esc(m.reason)}</div>` : ''}${m.whoHtml || ''}</div>
       <div class="actions">${mainButtons(m, ctx)}</div>${rateRow(m, ctx)}
     </div></article>`;
 }
 /** Brede kaart voor de vanavond-keuze: met beschrijving, zodat je kunt kiezen zonder door te klikken. */
-function pickCard(m) {
+function pickCard(m, ctx = 'pick') {
   const facts = [m.year, m.runtime && `${m.runtime} min${m.type === 'tv' ? ' per afl.' : ''}`, (m.genreNames || []).join(', ')].filter(Boolean).join(' · ');
-  return `<article class="card pick" data-key="${key(m)}" data-ctx="pick">
-    ${posterHtml(m, 'pick')}
+  return `<article class="card pick" data-key="${key(m)}" data-ctx="${ctx}">
+    ${posterHtml(m, ctx)}
     <div class="info">
       <div><div class="title">${esc(m.title)}</div><div class="year">${esc(facts)}</div>
         ${m.when ? `<div class="when">${esc(m.when)}</div>` : ''}
         ${m.shows?.length ? `<div class="shows">${m.shows.map((x) => `<a href="${esc(x.url || '#')}" target="_blank" rel="noopener">${esc(x.cinema)} ${new Date(x.at).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })}${x.version ? ` · ${esc(x.version)}` : ''}</a>`).join('')}</div>` : ''}
-        ${m.reason ? `<div class="reason">${esc(m.reason)}</div>` : ''}
+        ${forWho(m)}${m.reason ? `<div class="reason">${esc(m.reason)}</div>` : ''}
         <p class="overview">${esc(m.overview || 'Geen beschrijving beschikbaar.')}</p></div>
-      <div class="actions">${mainButtons(m, 'pick')}</div>${rateRow(m, 'pick')}
+      <div class="actions">${ctx === 'group' ? `<button class="btn subtle ${state.duo.chosen.includes(key(m)) ? 'on' : ''}" data-choose="${key(m)}" aria-pressed="${state.duo.chosen.includes(key(m))}">${state.duo.chosen.includes(key(m)) ? '✓ Gekozen' : '🗳 Kies'}</button>` : ''}${mainButtons(m, ctx)}</div>${rateRow(m, ctx)}
     </div></article>`;
 }
 const empty = (icon, text) => `<div class="empty"><b>${icon}</b>${text}</div>`;
@@ -97,7 +102,7 @@ function renderTonight() {
   $('#picks').innerHTML = t.loading ? '<div class="skeleton wide"></div>'.repeat(3)
     : t.error ? empty('⚠️', esc(t.error))
     : !t.picks ? ''
-    : t.picks.length ? `${t.picks.map(pickCard).join('')}<button class="ghost small again" data-again>🔄 Andere drie</button>`
+    : t.picks.length ? `${t.picks.map((m) => pickCard(m)).join('')}<button class="ghost small again" data-again>🔄 Andere drie</button>`
     : empty('🤔', t.shown.length ? 'Meer heb ik hiervoor niet. Kies een andere combinatie.' : t.moods.includes('bios') ? 'Ik vind nu niets in de bioscoop dat hierbij past.' : 'Hier vind ik niets voor dat deze maand nieuw is op je diensten of op je watchlist staat. Probeer minder of andere stemmingen, of een langere speelduur.');
 }
 function renderForYou() {
@@ -155,8 +160,80 @@ function render() {
     : empty('🍿', 'Je watchlist is leeg. Zoek een titel of pak er een uit je tips, hier of via Telegram.');
   renderArchive();
   if (state.tab === 'chat') renderChat();
+  if (state.tab === 'together') renderTogether();
   if ($('#tg').open) renderTelegram();
 }
+
+// --- samen ---
+const duoGroup = () => state.groups.find((g) => g.id === state.duo.group) || state.groups[0] || null;
+const duoMembers = () => (duoGroup()?.members || []).filter((m) => !state.duo.away.includes(m.id));
+const ICONS = { 2: '❤️', 1: '👍', 0: '😐', '-1': '👎' };
+function renderTogether() {
+  const d = state.duo, g = duoGroup(), { linked, bot } = state.telegram;
+  $('#t-body').hidden = !g;
+  const addUrl = bot ? `https://t.me/${esc(bot)}?startgroup=start` : null;
+  $('#t-intro').innerHTML = g ? '' : `<div class="panel steps"><h3>👥 Samen kiezen met je vrienden</h3>
+    <ol>${linked ? '' : '<li><b>Koppel eerst je Telegram</b>, dan weet de app wie je bent. <button class="link" data-open-tg>Koppelen</button></li>'}
+    <li>Zet de bot in jullie Telegram-groep${addUrl ? `: <a href="${addUrl}" target="_blank" rel="noopener">kies een groep</a>` : ''}.</li>
+    <li>Iedereen tikt daar op <b>Ik doe mee</b>.</li></ol><p>Daarna zie je hier wat bij jullie allemaal past, en kun je de groep laten stemmen.</p></div>`;
+  if (!g) return;
+  $('#t-groups').innerHTML = state.groups.length > 1 ? state.groups.map((x) => chip(x.id === g.id, `data-group="${x.id}"`, x.title)).join('') : '';
+  $('#t-members').innerHTML = g.members.map((m) => chip(!d.away.includes(m.id), `data-member="${m.id}"`, m.me ? `${m.name} (jij)` : m.name)).join('');
+  const few = g.members.filter((m) => m.rated < 5).map((m) => (m.me ? 'jou' : m.name));
+  $('#t-hint').textContent = g.members.length < 2 ? 'Je bent nog de enige. Laat je vrienden in de groep op “Ik doe mee” tikken (of /meedoen typen).'
+    : few.length ? `Van ${few.length > 1 ? `${few.slice(0, -1).join(', ')} en ${few.at(-1)}` : few[0]} weet ik nog weinig. Vijf oordelen of een geïmporteerde lijst maakt de tips meteen beter.` : '';
+  $('#t-moods').innerHTML = state.moods.filter((m) => m.key !== 'verras').map((m) => chip(d.moods.includes(m.key), `data-mood="${m.key}"`, m.label)).join('');
+  $('#t-type').innerHTML = [['all', 'Film of serie'], ['movie', 'Film'], ['tv', 'Serie']].map(([k, l]) => `<button data-type="${k}" class="${d.type === k ? 'active' : ''}">${l}</button>`).join('');
+  $('#t-len').innerHTML = [[0, 'Lengte maakt niet uit'], [105, 'Korter dan 1u45'], [135, 'Korter dan 2u15']].map(([k, l]) => `<button data-len="${k}" class="${d.len === k ? 'active' : ''}">${l}</button>`).join('');
+  $('#t-search').textContent = d.picks?.length ? '🔄 Andere titels' : '🔎 Zoek titels voor ons';
+  $('#t-search').disabled = d.loading || !duoMembers().length;
+  $('#t-vote').hidden = !d.picks?.length;
+  $('#t-vote').disabled = d.chosen.length < 2;
+  $('#t-vote').classList.toggle('subtle', d.chosen.length < 2);
+  $('#t-search').classList.toggle('subtle', !!d.picks?.length);
+  $('#t-vote').textContent = d.chosen.length < 2 ? 'Kies er minstens twee voor een stemming' : `🗳 Laat de groep stemmen (${d.chosen.length})`;
+  $('#t-picks').innerHTML = d.loading ? '<div class="skeleton wide"></div>'.repeat(3) : d.error ? empty('⚠️', esc(d.error)) : !d.picks ? ''
+    : d.picks.length ? d.picks.filter((m) => !seen(key(m))).map((m) => pickCard(m, 'group')).join('') : empty('🤔', d.shown.length ? 'Meer heb ik hier niet voor.' : 'Niets gevonden dat bij iedereen past en dat niemand al zag. Probeer andere of minder stemmingen.');
+  const o = d.overview, nameOf = (id) => g.members.find((m) => m.id === id)?.name || '?';
+  const verdicts = (x) => x.votes.map((v) => `${ICONS[v.score]} ${esc(v.name)}`).join(' ');
+  const rows = (title, list) => (list.length ? `<div><h4>${title}</h4>${list.map((x) => `<p><b>${esc(x.title)}</b> ${verdicts(x)}</p>`).join('')}</div>` : '');
+  $('#t-taste').innerHTML = o?.taste.shared ? `<div class="panel tastes"><div><h4>Zo eens zijn jullie het</h4>${o.taste.pairs.filter((p) => p.match != null).map((p) => `<p>${p.names.map(esc).join(' &amp; ')} <b>${p.match}%</b> <small>(${p.count} titel${p.count === 1 ? '' : 's'})</small></p>`).join('')}</div>
+    ${rows('Vonden jullie allemaal goed', o.taste.loved.slice(0, 5))}${rows('Hier komen jullie niet uit', o.taste.split)}</div>` : '';
+  $('#t-list').innerHTML = !o ? skeletons(6) : o.watchlist.length ? o.watchlist.map((m) => card({ ...m,
+    whoHtml: `<div class="by"><span>📌 ${m.wants.map(nameOf).map(esc).join(', ')}</span>${m.seen.length ? `<span>👁 ${m.seen.map(nameOf).map(esc).join(', ')}</span>` : ''}</div>` }, 'group')).join('')
+    : empty('📋', 'Nog niemand heeft iets op de watchlist staan.');
+}
+async function loadOverview() {
+  const g = duoGroup(), d = state.duo;
+  if (!g) return;
+  const mark = `${g.id}:${state.version}`;
+  if (d.loaded === mark) return;
+  d.loaded = mark;
+  try {
+    const data = await api('GET', `/groups/${g.id}/overview`);
+    if (duoGroup()?.id !== g.id) return;
+    d.overview = data;
+  } catch (err) { d.loaded = null; toast(err.message, true); }
+  if (state.tab === 'together') renderTogether();
+}
+let duoSeq = 0;
+async function loadDuo() {
+  const d = state.duo, g = duoGroup(), seq = ++duoSeq;
+  Object.assign(d, { loading: true, error: null, chosen: [] });
+  renderTogether();
+  try {
+    const { results } = await api('POST', `/groups/${g.id}/picks`, { members: duoMembers().map((m) => m.id), moods: d.moods, type: d.type, maxRuntime: d.len || null, exclude: d.shown });
+    if (seq !== duoSeq) return;
+    d.picks = results; d.shown.push(...results.map(key));
+  } catch (err) {
+    if (seq !== duoSeq) return;
+    d.picks = null; d.error = err.message;
+  }
+  d.loading = false;
+  renderTogether();
+}
+/** Andere keuze: opnieuw beginnen in plaats van doorbladeren. */
+const resetDuo = () => { duoSeq++; Object.assign(state.duo, { picks: null, shown: [], chosen: [], error: null, loading: false }); renderTogether(); };
 
 function renderChat() {
   const c = state.convo;
@@ -203,7 +280,10 @@ function renderTelegram() {
       ${chat ? 'Je kunt daar gewoon praten: “iets spannends voor vanavond” of “gisteren Dune gezien, geweldig”.' : 'Stuur <code>/vanavond</code> of <code>/tips</code> voor kijktips.'}</p>
       <h4>Tips uit zichzelf</h4>
       <div class="filters">${NOTIFY.map(([m, label]) => `<button data-notify="${m}" class="${notify === m ? 'active' : ''}">${label}</button>`).join('')}</div>
-      <button class="btn subtle" data-tg="unlink">Ontkoppelen</button>`;
+      <h4>Op je telefoon of een andere computer</h4>
+      <p>Stuur <code>/web</code> naar ${botRef}: je krijgt een link waarmee je daar meteen bent ingelogd.</p>
+      <button class="btn subtle" data-tg="unlink">Telegram ontkoppelen</button>
+      <button class="btn subtle" data-tg="logout">Uitloggen op dit apparaat</button>`;
   } else if (state.code && state.code.expiresAt > Date.now()) {
     const mins = Math.max(1, Math.ceil((state.code.expiresAt - Date.now()) / 60000));
     html = `<h3>Koppel je Telegram</h3>
@@ -248,19 +328,19 @@ function renderImport() {
 
 // --- data ---
 function apply(data) {
-  const next = JSON.stringify(data);
-  if (next === snapshot) return;
+  if (data.unchanged || (data.version && data.version === state.version)) return;
   const wasLinked = state.telegram.linked;
   const taste = () => JSON.stringify([state.archive.map((a) => [key(a), a.score]), state.hidden, state.services]);
-  const before = taste(), first = !snapshot;
-  snapshot = next;
+  const before = taste(), first = !state.allServices.length;
+  if (!data.version) state.version = null; // antwoord op een wijziging: bij de volgende peiling het geheel ophalen
   Object.assign(state, data);
   if (!wasLinked && data.telegram.linked && state.code) { state.code = null; toast('Telegram gekoppeld 🎉'); }
   if (!first && before !== taste()) state.feedStale = true;
   render();
   if (state.tab === 'chat' && !state.convo.busy && state.chat.version !== state.convo.loaded) loadChat();
+  if (state.tab === 'together' && state.version) loadOverview();
 }
-const refresh = () => api('GET', '/state').then(apply).catch(() => {});
+const refresh = () => api('GET', `/state${state.version ? `?v=${state.version}` : ''}`).then((data) => { apply(data); return true; }, () => false);
 
 let feedSeq = 0;
 async function loadFeed() {
@@ -348,8 +428,10 @@ async function act(button) {
 function showTab(tab) {
   state.tab = tab;
   document.querySelectorAll('nav [data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
-  for (const t of ['foryou', 'discover', 'watchlist', 'archive', 'chat']) $(`#${t}`).hidden = t !== tab;
+  for (const t of ['foryou', 'together', 'discover', 'watchlist', 'archive', 'chat']) $(`#${t}`).hidden = t !== tab;
   if (tab === 'chat') { renderChat(); if (state.convo.loaded !== state.chat.version || !state.convo.messages.length) loadChat(); $('#chat-input').focus(); }
+  if (tab === 'together') { renderTogether(); loadOverview(); }
+  window.scrollTo(0, 0);
   if (tab === 'foryou' && state.mode === 'feed' && state.feedStale) loadFeed();
 }
 function showMode(mode) {
@@ -403,6 +485,30 @@ $('main').addEventListener('click', (e) => {
   const b = e.target.closest('[data-act]');
   if (b) act(b);
 });
+$('#together').addEventListener('click', async (e) => {
+  const d = state.duo, b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.openTg != null) { renderTelegram(); return $('#tg').showModal(); }
+  if (b.id === 't-search') return loadDuo();
+  if (b.id === 't-vote') {
+    b.disabled = true;
+    try {
+      await api('POST', `/groups/${duoGroup().id}/vote`, { members: duoMembers().map((m) => m.id), titles: d.chosen.map((k) => ({ type: k.split(':')[0], id: +k.split(':')[1] })) });
+      d.chosen = []; toast('De stemming staat in jullie Telegram-groep 🗳');
+    } catch (err) { toast(err.message, true); }
+    return renderTogether();
+  }
+  const { choose, group, member, mood, type, len } = b.dataset;
+  if (choose) { d.chosen = d.chosen.includes(choose) ? d.chosen.filter((x) => x !== choose) : [...d.chosen, choose].slice(0, 6); return renderTogether(); }
+  if (b.closest('.card')) return;
+  if (group) { Object.assign(d, { group, away: [], overview: null, loaded: null }); resetDuo(); return loadOverview(); }
+  if (member) d.away = d.away.includes(+member) ? d.away.filter((x) => x !== +member) : [...d.away, +member];
+  else if (mood) d.moods = d.moods.includes(mood) ? d.moods.filter((x) => x !== mood) : [...d.moods, mood];
+  else if (type) d.type = type;
+  else if (len != null) d.len = +len;
+  else return;
+  resetDuo();
+});
 $('#chat-form').addEventListener('submit', (e) => { e.preventDefault(); sendChat(); });
 $('#chat-input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); } });
 $('#chat-input').addEventListener('input', (e) => { e.target.style.height = ''; e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`; });
@@ -417,6 +523,7 @@ $('#tg').addEventListener('click', async (e) => {
     if (notify) { apply(await api('PUT', '/notify', { mode: notify })); toast(notify === 'off' ? 'Geen tips meer uit zichzelf' : 'Opgeslagen'); }
     if (action === 'code') { state.code = await api('POST', '/link-code'); renderTelegram(); }
     if (action === 'unlink') { apply(await api('DELETE', '/link')); toast('Telegram ontkoppeld'); }
+    if (action === 'logout') { await api('POST', '/logout'); location.replace('/'); }
     if (action === 'copy') { await navigator.clipboard.writeText(`/koppel ${state.code.code}`); toast('Gekopieerd'); }
   } catch (err) { toast(err.message, true); }
 });
@@ -453,10 +560,45 @@ $('#imp').addEventListener('click', async (e) => {
   i.busy = false; renderImport();
 });
 
-// Synchronisatie met Telegram: peil de server zolang het tabblad zichtbaar is.
-setInterval(() => { if (!document.hidden) { refresh(); if ($('#tg').open) renderTelegram(); } }, 3000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+// --- inloggen ---
+async function showLogin() {
+  if (!$('#login').hidden) return;
+  document.body.className = 'locked';
+  $('#login').hidden = false;
+  $('#login-code').focus();
+  const { bot } = await fetch('/api/login').then((r) => r.json()).catch(() => ({}));
+  if (bot) { $('#login-bot').href = `https://t.me/${encodeURIComponent(bot)}`; $('#login-bot').hidden = false; }
+}
+$('#login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try { await api('POST', '/login', { code: $('#login-code').value }); location.replace('/'); } catch (err) { $('#login-error').textContent = err.message; }
+});
+/** Binnen Telegram geopend (Mini App): Telegram geeft mee wie je bent, dus inloggen gaat vanzelf. */
+async function telegramLogin() {
+  const initData = new URLSearchParams(location.hash.slice(1)).get('tgWebAppData');
+  if (!initData) return;
+  const script = document.createElement('script');
+  script.src = 'https://telegram.org/js/telegram-web-app.js';
+  script.onload = () => { window.Telegram?.WebApp?.ready(); window.Telegram?.WebApp?.expand(); };
+  document.head.append(script);
+  await api('POST', '/login/telegram', { initData });
+}
+/** Link uit /web: ?login=CODE. De code verdwijnt meteen uit de adresbalk. */
+async function linkLogin() {
+  const code = new URLSearchParams(location.search).get('login');
+  if (!code) return;
+  history.replaceState(null, '', '/');
+  await api('POST', '/login', { code });
+  toast('Je bent ingelogd 👋');
+}
 
-await refresh();
-loadFeed();
-runSearch();
+let problem = null;
+await linkLogin().catch((err) => { problem = err.message; });
+await telegramLogin().catch((err) => { problem = err.message; });
+const inside = await refresh();
+document.body.classList.remove('starting');
+if (problem) { $('#login-error').textContent = problem; if (inside) toast(problem, true); }
+// Synchronisatie met Telegram en je vrienden: peil de server zolang het tabblad zichtbaar is.
+setInterval(() => { if (!document.hidden && $('#login').hidden) { refresh(); if ($('#tg').open) renderTelegram(); } }, 4000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && $('#login').hidden) refresh(); });
+if (inside) { loadFeed(); runSearch(); }
