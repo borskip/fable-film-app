@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { rmSync, mkdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { mock, mockUrl, sent, aiHits, ai, aiText, aiTool, updates, problems, apiEnv } from './standin.js';
+import { mock, mockUrl, sent, aiHits, ai, claudeHits, claudeScript, aiText, aiTool, updates, problems, apiEnv } from './standin.js';
 
 const DB = 'data/e2e-group.db', OLD = 'data/e2e-old.db', PORT = 3988, SECRET = 'e2e-secret', GROUP = -1001, base = `http://localhost:${PORT}`;
 mkdirSync('data', { recursive: true });
@@ -301,6 +301,22 @@ try {
       assert.match(req.messages.at(-1).content, /antwoord van de app op get_watchlist: .*Heat/); return aiText('Je hebt Heat nog staan.'); }];
     assert.equal(await run(`import { LLM } from './src/config.js'; import * as db from './src/db.js'; import { chat } from './src/chat.js';
       LLM.chain.push({ ...LLM.chain[0], provider: 'Reserve', model: 'reserve' }); console.log(await chat(db.userByChat(11), 'wat staat er op mijn lijst?', { showCards: async () => {} }));`), 'Je hebt Heat nog staan.');
+  });
+
+  await step('Claude: eigen API, met tools en denkstappen, en een duidelijke melding als het tegoed op is', async () => {
+    const thinking = { type: 'thinking', thinking: '', signature: 'sig' }, use = { type: 'tool_use', id: 'toolu_1', name: 'get_watchlist', input: {} };
+    claudeScript.push({ stop_reason: 'tool_use', content: [thinking, { type: 'text', text: 'Even kijken.' }, use] }, { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Heat staat er nog.' }] }, { status: 400, message: 'Your credit balance is too low' });
+    const extra = { ANTHROPIC_API_KEY: 'sk-ant', ANTHROPIC_API_BASE: `${mockUrl}/claude`, LLM_BASE_URL: '', LLM_API_KEY: '', LLM_MODEL: '' };
+    Object.assign(env, extra);
+    const out = await run(`import { LLM } from './src/config.js'; import * as db from './src/db.js'; import { chat } from './src/chat.js'; const u = db.userByChat(11), h = { showCards: async () => {} };
+      db.setChat(u.id, [{ role: 'assistant', content: 'Een tip uit mezelf.' }]);
+      console.log(JSON.stringify([LLM.model, await chat(u, 'wat staat er op mijn lijst?', h), await chat(u, 'en nu?', h)]));`);
+    const [model, reply, broke] = JSON.parse(out);
+    assert.equal(model, 'claude-haiku-5-5'); assert.equal(reply, 'Heat staat er nog.'); assert.match(broke, /tegoed bij Claude is op/);
+    assert.deepEqual([claudeHits[0].key, claudeHits[0].version], ['sk-ant', '2023-06-01']);
+    assert.match(claudeHits[0].system[0].text, /filmvriend/); assert.ok(claudeHits[0].tools.every((t) => t.input_schema.type === 'object'));
+    assert.deepEqual(claudeHits[1].messages.at(-2).content[0], thinking, 'denkstap gaat ongewijzigd terug');
+    assert.equal(claudeHits[1].messages.at(-1).content[0].tool_use_id, 'toolu_1'); assert.match(claudeHits[1].messages.at(-1).content[0].content, /Heat/);
   });
 
   await step('bestaande database: sessies en lijsten blijven, een groep is geen persoon meer', async () => {

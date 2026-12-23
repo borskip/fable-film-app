@@ -424,7 +424,7 @@ try {
     assert.equal(last('sendMessage').text, 'Daar ben ik weer.', 'na een storing probeert de bot het opnieuw');
     ai.script = [{ error: 429 }, { error: 429 }, { error: 429 }];
     await say('hallo');
-    assert.match(last('sendMessage').text, /gratis limiet .* bereikt.*\/vanavond en \/tips/s);
+    assert.match(last('sendMessage').text, /limiet .* bereikt.*\/vanavond en \/tips/s);
     ai.script = [{ error: 401 }];
     await say('hallo');
     assert.match(last('sendMessage').text, /sleutel voor het taalmodel wordt niet geaccepteerd/);

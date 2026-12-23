@@ -37,6 +37,7 @@ const JW_TODAY = [{ id: 577922, title: 'Tenet', pkg: 'mxx' }, { id: 374720, titl
   { id: 1399, title: 'Game of Thrones', pkg: 'mxx', season: 8 }]; // GoT: oude serie die net op HBO Max kwam; Stranger Things: echt nieuw seizoen
 export const aiText = (content) => ({ role: 'assistant', content });
 export const aiTool = (name, input) => ({ role: 'assistant', content: null, tool_calls: [{ id: `call_${aiHits.length}_${name}`, type: 'function', function: { name, arguments: JSON.stringify(input) } }] });
+export const claudeHits = [], claudeScript = [];
 export const updates = [];   // wat getUpdates teruggeeft (polling)
 export const problems = [];  // berichten die het echte Telegram zou weigeren
 function validate(method, m) {
@@ -77,6 +78,13 @@ export const mock = http.createServer(async (req, res) => {
     const next = ai.script.shift() || aiText('Oké.');
     if (next.error) { status = next.error; out = { error: { message: 'Invalid API Key' } }; }
     else out = { id: `chatcmpl_${aiHits.length}`, object: 'chat.completion', model: request.model, choices: [{ index: 0, finish_reason: 'stop', message: typeof next === 'function' ? next(request) : next }] };
+  } else if (url.pathname === '/claude/v1/messages') {
+    // Zo streng als de echte API: geen temperature, afwisselende rollen, en elk tool_result hoort bij de tool_use ervoor.
+    const q = JSON.parse(body), bad = q.temperature != null || !q.max_tokens || q.messages[0].role !== 'user' || q.messages.some((m, i) => !m.content.length || m.role === q.messages[i - 1]?.role
+      || m.content.some((b) => b.type === 'tool_result' && !q.messages[i - 1].content.some((u) => u.type === 'tool_use' && u.id === b.tool_use_id)));
+    claudeHits.push({ ...q, key: req.headers['x-api-key'], version: req.headers['anthropic-version'] });
+    const next = bad ? { status: 400, message: 'invalid request' } : claudeScript.shift();
+    if (next.status) { status = next.status; out = { type: 'error', error: { type: 'x', message: next.message } }; } else out = next;
   } else if (url.pathname === '/justwatch/graphql') {
     // JustWatch: vandaag kwamen er een paar titels bij; andere dagen niets.
     const { variables } = JSON.parse(body);
@@ -121,5 +129,5 @@ export const mock = http.createServer(async (req, res) => {
 await new Promise((r) => mock.listen(0, r));
 export const mockUrl = `http://localhost:${mock.address().port}`;
 export const apiEnv = { TELEGRAM_API_BASE: mockUrl, LLM_RETRY_MS: '10', TELEGRAM_BOT_TOKEN: '123:e2e', ACCESS_CODE: '', PUBLIC_URL: '', FLY_APP_NAME: '', RENDER_EXTERNAL_URL: '',
-  TMDB_API_BASE: `${mockUrl}/3`, TMDB_API_KEY: 'e2e', LLM_API_KEY: 'sk-e2e', LLM_BASE_URL: `${mockUrl}/llm/v1/`, LLM_MODEL: 'e2e-model', GROQ_API_KEY: '', GEMINI_API_KEY: '', OPENROUTER_API_KEY: '',
+  TMDB_API_BASE: `${mockUrl}/3`, TMDB_API_KEY: 'e2e', LLM_API_KEY: 'sk-e2e', LLM_BASE_URL: `${mockUrl}/llm/v1/`, LLM_MODEL: 'e2e-model', GROQ_API_KEY: '', ANTHROPIC_API_KEY: '', GEMINI_API_KEY: '', OPENROUTER_API_KEY: '',
   JUSTWATCH_API: `${mockUrl}/justwatch/graphql`, JUSTWATCH_GAP_MS: '0', PATHE_BASE: `${mockUrl}/pathe`, VUE_BASE: `${mockUrl}/vue`, LUX_BASE: `${mockUrl}/lux`, VUE_TOKEN_WAIT_MS: '0' };

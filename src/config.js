@@ -12,14 +12,16 @@ export const TG_TOKEN = process.env.TELEGRAM_BOT_TOKEN || pick(/telegram|bot_?to
 export const TG_SECRET = process.env.TELEGRAM_WEBHOOK_SECRET
   || (TG_TOKEN ? createHash('sha256').update(`webhook:${TG_TOKEN}`).digest('hex').slice(0, 32) : '');
 
-// Taalmodel voor het chatten in Telegram. Elke aanbieder met een OpenAI-compatibele API werkt; deze drie hebben een gratis laag.
+// Taalmodel voor het chatten in Telegram. Claude, of elke aanbieder met een OpenAI-compatibele API; Groq, Gemini en OpenRouter hebben een gratis laag.
 // Zet minstens één van de sleutels in .env.local; met twee of drie springt de volgende in als de gratis limiet bereikt is. Model of adres aanpassen kan met LLM_MODEL en LLM_BASE_URL.
 const PROVIDERS = [
+  // Claude is betaald (per gebruik) en praat via zijn eigen API; zie src/claude.js.
+  { env: 'ANTHROPIC_API_KEY', provider: 'Claude', kind: 'claude', baseUrl: (process.env.ANTHROPIC_API_BASE || 'https://api.anthropic.com').replace(/\/+$/, ''), model: 'claude-haiku-5-5' },
   { env: 'GROQ_API_KEY', provider: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-120b' },
   { env: 'GEMINI_API_KEY', provider: 'Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-3.6-flash' },
   { env: 'OPENROUTER_API_KEY', provider: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'openrouter/free' },
 ];
-const found = PROVIDERS.filter((p) => process.env[p.env]).map((p) => ({ provider: p.provider, baseUrl: p.baseUrl, model: p.model, apiKey: process.env[p.env] }));
+const found = PROVIDERS.filter((p) => process.env[p.env]).map((p) => ({ provider: p.provider, kind: p.kind, baseUrl: p.baseUrl, model: p.model, apiKey: process.env[p.env] }));
 const custom = { apiKey: process.env.LLM_API_KEY || '', baseUrl: (process.env.LLM_BASE_URL || '').replace(/\/+$/, ''), model: process.env.LLM_MODEL || '' };
 if (custom.baseUrl) {
   const apiKey = custom.apiKey || found.shift()?.apiKey;

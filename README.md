@@ -15,7 +15,7 @@ npm start                    # http://localhost:3000
 - **`TMDB_API_KEY`**: gratis via <https://www.themoviedb.org/settings/api> (v3-key of v4 Read Access Token).
 - **`TELEGRAM_BOT_TOKEN`**: maak een bot bij [@BotFather](https://t.me/BotFather) met `/newbot`.
 - **`ACCESS_CODE`**: verzin er een voor jou en je vrienden. Anders kan iedereen die de bot vindt hem gebruiken, op jouw sleutels.
-- **Taalmodel** (om vrij te chatten, optioneel): `GROQ_API_KEY` ([Groq](https://console.groq.com/keys), aanrader), `GEMINI_API_KEY` ([Google AI Studio](https://aistudio.google.com/apikey)) of `OPENROUTER_API_KEY` ([OpenRouter](https://openrouter.ai/keys)). Vul er gerust meer in: bereikt de eerste zijn gratis limiet, dan springt de volgende in. Sommige aanbieders mogen gratis verkeer gebruiken om hun modellen te verbeteren.
+- **Taalmodel** (om vrij te chatten, optioneel): `ANTHROPIC_API_KEY` ([Claude](https://console.anthropic.com), betaald per gebruik en los van een Claude-abonnement), of gratis: `GROQ_API_KEY` ([Groq](https://console.groq.com/keys), aanrader), `GEMINI_API_KEY` ([Google AI Studio](https://aistudio.google.com/apikey)) of `OPENROUTER_API_KEY` ([OpenRouter](https://openrouter.ai/keys)). Vul er gerust meer in: bereikt de eerste zijn gratis limiet, dan springt de volgende in. Sommige aanbieders mogen gratis verkeer gebruiken om hun modellen te verbeteren.
 
 De bot werkt meteen, ook op je eigen computer: zonder publiek adres haalt de app de berichten zelf op.
 
@@ -147,6 +147,7 @@ Start de echte server met een aparte database en speelt web-, bot-, chat- en gro
 | `src/telegram.js` | Versturen naar en ontvangen van Telegram (webhook of zelf ophalen) |
 | `src/auth.js` | Toegangscode en inloggen via Telegram |
 | `src/chat.js` | Gesprek met het taalmodel en de tools die het mag gebruiken |
+| `src/claude.js` | Vertaling naar de API van Claude |
 | `src/notify.js` | Planner voor tips uit zichzelf |
 | `public/` | Website (zonder build-stap) |
 | `scripts/check.js` | Controleert je instellingen (`npm run check`) |

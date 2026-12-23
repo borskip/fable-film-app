@@ -8,6 +8,7 @@ import { recommend, tonight, feed, MOODS, FRESH_DAYS, nextShows, groupPicks, gro
 import { cinemaProgramme } from './cinema.js';
 import { SERVICES, serviceName, servicesFor } from './services.js';
 import { TIP_TIMEZONE } from './config.js';
+import { claudeRequest, fromClaude } from './claude.js';
 
 const SYSTEM = `Je bent de filmvriend achter een film-app (website en Telegram-bot, één gedeeld gesprek): je helpt één persoon kiezen wat die gaat kijken en houdt bij wat die gezien heeft. Je praat Nederlands, informeel en kort, zoals een vriend met veel filmkennis die appt.
 
@@ -223,8 +224,8 @@ async function complete(messages, tools, until = Date.now() + MAX.turn) {
 /** Tool-aanroepen van de ene aanbieder snapt de andere niet altijd (Gemini wil er bijvoorbeeld zijn eigen handtekening bij): geef ze dan als gewone tekst mee. */
 function portable(messages, llm) {
   const foreign = messages.some((m) => m.tool_calls && m.llm !== llm), names = new Map();
-  return messages.map(({ llm: _, ...m }) => {
-    if (!foreign) return m;
+  return messages.map(({ llm: _, native, ...m }) => {
+    if (!foreign) return native && llm.kind === 'claude' ? { ...m, native } : m;
     if (m.tool_calls) { m.tool_calls.forEach((c) => names.set(c.id, c.function?.name)); return { role: 'assistant', content: `${m.content || ''}\n(ik vroeg op: ${m.tool_calls.map((c) => `${c.function?.name} ${c.function?.arguments || ''}`).join('; ')})`.trim() }; }
     return m.role === 'tool' ? { role: 'user', content: `[antwoord van de app op ${names.get(m.tool_call_id) || 'een tool'}: ${m.content}]` } : m;
   });
@@ -232,18 +233,20 @@ function portable(messages, llm) {
 async function completeOnce(llm, messages, tools, until) {
   const left = until - Date.now();
   if (left < 500) throw new LlmError(504, 'geen tijd meer voor deze beurt');
-  const res = await fetch(`${llm.baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${llm.apiKey}` },
-    body: JSON.stringify({ model: llm.model, messages: portable(messages, llm), temperature: 0.4, ...(tools.length ? { tool_choice: 'auto', tools: tools.map(({ name, description, parameters }) => ({ type: 'function', function: { name, description, ...(Object.keys(parameters.properties).length ? { parameters } : {}) } })) } : {}) }),
-    signal: AbortSignal.timeout(Math.min(MAX.request, left)),
-  });
+  const list = portable(messages, llm), claude = llm.kind === 'claude';
+  const { url, headers, body } = claude ? claudeRequest(llm, list, tools) : {
+    url: `${llm.baseUrl}/chat/completions`, headers: { authorization: `Bearer ${llm.apiKey}` },
+    body: { model: llm.model, messages: list, temperature: 0.4, ...(tools.length ? { tool_choice: 'auto', tools: tools.map(({ name, description, parameters }) => ({ type: 'function', function: { name, description, ...(Object.keys(parameters.properties).length ? { parameters } : {}) } })) } : {}) },
+  };
+  const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(Math.min(MAX.request, left)) });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new LlmError(res.status, data?.error?.message || (Array.isArray(data) && data[0]?.error?.message) || `status ${res.status}`);
-  const message = data.choices?.[0]?.message;
+  const message = claude ? fromClaude(data) : data.choices?.[0]?.message;
   if (!message) throw new LlmError(502, 'leeg antwoord van het model');
   return message;
 }
+/** Eén korte vraag, om te zien of een taalmodel werkt (npm run check). */
+export const testModel = (llm) => completeOnce(llm, [{ role: 'user', content: 'Zeg alleen: ja' }], [], Date.now() + 30e3);
 /** Wat naar de gebruiker gaat: zonder denkstappen van redeneermodellen en zonder Markdown-sterretjes. */
 const clean = (text) => String(text || '').replace(/<think>[\s\S]*?<\/think>/g, '').replace(/\*\*(.+?)\*\*/g, '$1').replace(/^#{1,6}\s+/gm, '').trim();
 
@@ -288,7 +291,7 @@ async function turn(user, text, hooks, { via, group = null }) {
     for (let round = 0; round < 10; round++) {
       const message = await complete(messages, tools, until);
       const calls = message.tool_calls || [];
-      messages.push({ role: 'assistant', content: message.content ?? null, ...(calls.length ? { tool_calls: calls, llm: message.llm } : {}) });
+      messages.push({ role: 'assistant', content: message.content ?? null, ...(calls.length ? { tool_calls: calls, llm: message.llm, native: message.native } : {}) });
       if (!calls.length) { reply = clean(message.content); break; }
       for (const call of calls) {
         const tool = tools.find((t) => t.name === call.function?.name);
@@ -301,9 +304,10 @@ async function turn(user, text, hooks, { via, group = null }) {
   } catch (err) {
     const llm = err.llm || LLM.chain[0];
     console.error(`taalmodel-fout (${llm.provider}, ${llm.model}):`, err.status || '', err.message);
+    if (/credit balance|billing/i.test(err.message)) return `⚠️ Het tegoed bij ${llm.provider} is op. Vul het aan op console.anthropic.com. Intussen werken /vanavond en /tips gewoon.`;
     // Gemini meldt een foute sleutel met 400 in plaats van 401.
     if (err.status === 401 || err.status === 403 || (err.status === 400 && /api.?key|auth/i.test(err.message))) return `⚠️ De sleutel voor ${llm.provider} wordt niet geaccepteerd. Controleer hem in .env.local.`;
-    if (err.status === 429) return '⚠️ De gratis limiet van het taalmodel is even bereikt. Probeer het over een minuutje opnieuw, of gebruik /vanavond en /tips: die werken altijd.';
+    if (err.status === 429) return '⚠️ De limiet van het taalmodel is even bereikt. Probeer het over een minuutje opnieuw, of gebruik /vanavond en /tips: die werken altijd.';
     if (err.status === 404 || err.status === 400) return `⚠️ Het model "${llm.model}" werkt niet (meer) bij ${llm.provider}. Zet een ander model in LLM_MODEL in .env.local. Intussen werken /vanavond en /tips gewoon.`;
     return '⚠️ Het taalmodel geeft nu geen antwoord of doet er te lang over. Probeer het zo nog eens, of gebruik /vanavond en /tips.';
   }
