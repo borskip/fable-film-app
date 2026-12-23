@@ -3,11 +3,12 @@
 // De tips zelf komen altijd uit src/recommend.js: het model kiest en verwoordt, het rekent niet.
 import { LLM } from './config.js';
 import * as db from './db.js';
-import { search, details, full, runtimeOf, peopleOf } from './tmdb.js';
+import { search, details, full, runtimeOf, withOverviews } from './tmdb.js';
+import { titleInfo } from './info.js';
 import { recommend, tonight, feed, MOODS, FRESH_DAYS, nextShows, groupPicks, groupWatchlist, groupServices } from './recommend.js';
 import { upcoming } from './upcoming.js';
 import { cinemaProgramme } from './cinema.js';
-import { SERVICES, serviceName, servicesFor } from './services.js';
+import { serviceName, servicesFor } from './services.js';
 import { TIP_TIMEZONE } from './config.js';
 import { claudeRequest, fromClaude } from './claude.js';
 
@@ -22,6 +23,7 @@ Zo werk je:
 - Laat concrete titels die je aanraadt of bespreekt ook zien met show_cards. Daar komen knoppen onder waarmee de gebruiker ze met één tik op de watchlist zet of als gezien markeert. Herhaal in je tekst dan niet nog eens alle details van die kaarten.
 - Vertelt iemand dat die iets gezien heeft, zoek de titel op en archiveer hem met mark_seen. Blijkt uit de woorden wat die ervan vond, geef dat oordeel dan mee; zo niet, archiveer zonder oordeel en vraag in één zin wat die ervan vond. Bij meerdere titels in één bericht doe je ze allemaal.
 - Twijfel je welke titel bedoeld wordt (remake, zelfde naam, film of serie), vraag het dan voordat je iets opslaat.
+- Gaat het over één bepaalde film of serie, haal dan eerst get_title op en vertel daaruit wat iemand wil weten: waar het over gaat, wie hem maakt, wie wie speelt, waar het op gebaseerd is. Beschrijvingen zijn soms Engels: vertel ze gewoon in het Nederlands, in eigen woorden. Zeg alleen dat er niets over het verhaal bekend is als story daar echt leeg is, en vertel dan wat er wel is.
 - Films die nog moeten komen (tot anderhalf jaar vooruit) haal je uit upcoming. Gebruik dat als de gebruiker ernaar vraagt, of als hij enthousiast is over een maker of reeks waar iets nieuws van aankomt; noem er uit jezelf dan hooguit één, in één zin. Vraagt iemand wat hij nu kan kijken, kom dan niet met films die nog niet uit zijn. Zo'n film mag gewoon op de watchlist, ook zonder poster of datum: de app vult dat later aan en meldt het als hij te zien is. Een datum is nog geen belofte: zeg "verwacht" als de Nederlandse datum er niet is.
 - Weggeveegde titels: "geen zin in" zegt niets over de smaak, "niet mijn smaak" wel. Gebruik dismiss met about_taste alleen als de gebruiker laat blijken dat het genre, de maker of het soort film hem niet ligt; anders zonder.
 - Onder jouw kaarten zitten knoppen. Wat de gebruiker daarmee deed staat in de regel context; houd er rekening mee en stel die titels niet opnieuw voor.
@@ -113,16 +115,13 @@ function toolsFor(user, hooks, touched) {
         return { total_in_archive: all.length, matches: hits.length, items: hits.slice(0, Math.min(limit || 20, 50)).map((r) => ({ ...brief(note(r)), verdict: r.score == null ? 'geen oordeel' : VERDICT_NAME[r.score], seen: new Date(r.seen_at).toISOString().slice(0, 10) })) };
       }),
     tool('search_titles', 'Zoek een film of serie op titel in TMDb. Geeft type en id die je voor de andere tools nodig hebt.', obj({ query: { type: 'string' } }, ['query']), async ({ query }) => ({
-      results: (await search(String(query || ''))).slice(0, 6).map((m) => ({ ...brief(note(m)), overview: m.overview.slice(0, 160), ...status(m.type, m.id) })) })),
-    tool('get_title', 'Details van één titel: beschrijving, genres, speelduur, makers, acteurs, op welke diensten hij staat en of de gebruiker hem al heeft (watchlist of archief).', obj(ref, ['type', 'id']), async (input) => {
+      results: (await withOverviews((await search(String(query || ''))).slice(0, 6))).map((m) => ({ ...brief(note(m)), overview: m.overview.slice(0, 160), ...status(m.type, m.id) })) })),
+    tool('get_title', 'Alles wat bekend is over één titel, ook als hij nog niet uit is: verhaal, thema\'s, makers, scenaristen, cast met rollen, datum, speelduur, waar hij te zien is, en of de gebruiker hem al heeft (watchlist of archief).', obj(ref, ['type', 'id']), async (input) => {
       const { type, id } = titleRef(input);
-      const f = await full(type, id);
-      const m = note(await details(type, id));
-      const mine = servicesFor(f, db.getServices(db.userById(user.id)));
-      const people = peopleOf(f);
-      return { ...brief(m), overview: m.overview, genres: (f.genres || []).map((g) => g.name), runtime_minutes: runtimeOf(f), seasons: f.number_of_seasons,
-        made_by: people.filter((p) => p.role === 'maker').map((p) => p.name), cast: people.filter((p) => p.role === 'cast').map((p) => p.name),
-        on_own_services: mine.map(serviceName), on_other_services: servicesFor(f, SERVICES.map((s) => s.key)).filter((k) => !mine.includes(k)).map(serviceName), ...status(type, id) };
+      const m = note(await titleInfo(db.userById(user.id), type, id));
+      return { ...brief(m), original_title: m.original !== m.title ? m.original : undefined, story: m.overview, tagline: m.tagline || undefined, themes: m.themes, genres: m.genres, runtime_minutes: m.runtime, seasons: m.seasons || undefined,
+        release: m.when || m.released || 'onbekend', made_by: m.makers, written_by: m.writers, cast: m.cast.map((c) => (c.role ? `${c.name} als ${c.role}` : c.name)), part_of: m.partOf || undefined, countries: m.countries, trailer: m.trailer ? `https://www.youtube.com/watch?v=${m.trailer.key}` : undefined, imdb: m.imdb || undefined,
+        on_own_services: m.services.map(serviceName), on_other_services: m.others.map(serviceName), ...status(type, id) };
     }),
     tool('recommend', `Persoonlijke kijktips op basis van het smaakprofiel. kind "tips" (standaard): wat nieuw is op de eigen diensten (afgelopen ${FRESH_DAYS} dagen) én wat in de bioscoop draait. "new": alleen nieuw op de diensten. "cinema": alleen bioscoop (Pathé, Vue, LUX). "tonight": iets om vanavond thuis te kijken (nieuw op de diensten of van de watchlist), eventueel met stemming en maximale speelduur. "catalog": ouder werk op de eigen diensten, alleen als de gebruiker daar om vraagt. "must_see": hoog aangeschreven klassiekers, ook buiten de diensten, alleen op verzoek. Geef in exclude de titels mee die je al hebt voorgesteld als de gebruiker om andere vraagt.`,
       obj({ kind: { type: 'string', enum: ['tips', 'new', 'cinema', 'tonight', 'catalog', 'must_see'] }, moods: { type: 'array', items: { type: 'string', enum: Object.keys(MOODS) }, description: 'Een of meer stemmingen (genre-stemmingen tellen als "of", vers en bios als extra filter). licht = luchtig/grappig, spannend = thriller/misdaad, meeslepend = drama/romantiek, episch = avontuur/sciencefiction/actie, slim = documentaire/aan het denken, verras = geen voorkeur, vers = alleen gloednieuwe releases, bios = naar de bioscoop' },
@@ -180,7 +179,7 @@ function toolsFor(user, hooks, touched) {
         for (const raw of (Array.isArray(titles) ? titles : []).slice(0, 4)) {
           const t = { ...titleRef(raw), note: typeof raw.note === 'string' ? raw.note : '' };
           const f = await full(t.type, t.id).catch(() => null);
-          const m = note(await details(t.type, t.id));
+          const [m] = await withOverviews([note(await details(t.type, t.id))]);
           cards.push({ ...m, reason: t.note || '', services: f ? servicesFor(f, db.getServices(db.userById(user.id))) : [], runtime: runtimeOf(f),
             known: !!db.archived(user.id, m.type, m.id) || !!db.hiddenKind(user.id, m.type, m.id) || undefined }); // al bekend toen hij getoond werd: dan niet meteen weer weghalen
         }

@@ -76,11 +76,13 @@ export const details = async (type, id) => normalize(await tmdb(`/${type}/${id}`
 export const full = (type, id, opts) =>
   tmdb(`/${type}/${id}`, { append_to_response: 'credits,keywords,recommendations,watch/providers' }, 72 * HOUR, opts);
 /** Voor het infoscherm: ook trailers en het IMDb-nummer (los van `full`, dat voor honderden titels tegelijk wordt opgehaald). */
-export const titleDetails = (type, id) => tmdb(`/${type}/${id}`, { append_to_response: `credits,videos,external_ids,watch/providers${type === 'movie' ? ',release_dates' : ''}`, include_video_language: 'nl,en' }, 72 * HOUR);
+export const titleDetails = (type, id) => tmdb(`/${type}/${id}`, { append_to_response: `credits,keywords,videos,external_ids,watch/providers${type === 'movie' ? ',release_dates' : ''}`, include_video_language: 'nl,en' }, 72 * HOUR);
 /** Voor films die nog moeten komen: hun gegevens veranderen nog, dus elke dag vers. */
 export const comingDetails = (id) => tmdb(`/movie/${id}`, { append_to_response: 'credits,keywords,release_dates' }, 24 * HOUR);
 /** Engelse beschrijving, voor titels die nog geen Nederlandse hebben. */
 export const englishOverview = async (type, id) => (await tmdb(`/${type}/${id}`, { language: 'en-US' }, 72 * HOUR)).overview || '';
+/** Vult lege beschrijvingen aan met de Engelse. Lukt dat niet, dan blijft de titel zoals hij was. */
+export const withOverviews = (list) => Promise.all(list.map(async (m) => (m.overview ? m : { ...m, overview: await englishOverview(m.type, m.id).catch(() => '') })));
 export const collection = (id) => tmdb(`/collection/${id}`, {}, 7 * 24 * HOUR);
 export const discover = (type, params) => tmdb(`/discover/${type}`, params, 12 * HOUR);
 /** Genre-id → naam, voor films en series samen. */

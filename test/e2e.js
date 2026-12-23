@@ -365,6 +365,10 @@ try {
     const flat = (await web('GET', '/api/feed')).data.sections.flatMap((s) => s.items);
     assert.ok(!flat.some((m) => [9001, 9002, 9003].includes(m.id)), 'niet tussen de gewone tips');
     assert.ok(!(await web('POST', '/api/tonight', { mood: 'verras' })).data.results.some((m) => [9001, 9002, 9003].includes(m.id)), 'en niet bij vanavond');
+    ai.script = [aiTool('get_title', { type: 'movie', id: 9002 }), (req) => { const t = JSON.parse(req.messages.at(-1).content);
+      assert.deepEqual([t.story, t.made_by, t.cast, t.not_released_yet], ['An astronaut finds a door.', ['Christopher Nolan'], ['Acteur Een als Held'], true], 'Engelse beschrijving als de Nederlandse er niet is'); assert.ok(t.themes.length && t.release); return aiText('Over een astronaut.'); }];
+    aiHits.length = 0; await say('waar gaat Verre Toekomst over?'); assert.equal(last('sendMessage').text, 'Over een astronaut.'); aiHits.length = 0; await say('/reset');
+    assert.equal((await web('GET', '/api/title/movie/9002')).data.overview, 'An astronaut finds a door.');
     await say('/binnenkort'); show('/binnenkort'); assert.match(last('sendMessage').text, /Om naar uit te kijken[\s\S]*Nolans Volgende/); assert.ok(!/Verre Toekomst/.test(last('sendMessage').text), 'staat al op de watchlist');
     await say('/watchlist'); assert.match(last('sendMessage').text, /Ooit Misschien<\/b> · 🔭 datum onbekend/);
     const run = (code) => new Promise((ok, no) => { const c = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', `import * as db from './src/db.js'; import { refreshWatchlists, arrivals } from './src/upcoming.js'; import { sendArrivals } from './src/bot.js'; const u = db.userByChat(${CHAT}); ${code}`], { env, stdio: ['ignore', 'pipe', 'inherit'] }); let o = ''; c.stdout.on('data', (d) => (o += d)); c.on('exit', (x) => (x ? no(new Error(`exit ${x}`)) : ok(o.trim()))); });

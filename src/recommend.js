@@ -3,7 +3,7 @@
 // 2. Kandidaten van TMDb: "lijkt op" wat je goed vond, populair in je genres/thema's, werk van je makers, nieuw, klassiekers, iets anders.
 // 3. Score per kandidaat, daarna verdeeld over rijen (feed), een vanavond-keuze of één losse tip.
 import * as db from './db.js';
-import { full, discover, collection, genreNames, normalize, runtimeOf, peopleOf } from './tmdb.js';
+import { withOverviews, full, discover, collection, genreNames, normalize, runtimeOf, peopleOf } from './tmdb.js';
 import { key, clamp, confidence, aggregateRec, recScale, popularityPenalty, tasteThreshold, sequelCheck, pick } from './rank.js';
 import { SERVICES, providerIds, servicesFor } from './services.js';
 import { newOnServices, justWatchStatus } from './justwatch.js';
@@ -338,7 +338,7 @@ export async function recommend(user, { type = 'all', limit = 12, kind = 'all', 
     must_see: list.filter((c) => (c.rating || 0) >= 7.8 && (c.votes || 0) >= 1500 && c.gScore > -0.15),
   };
   const results = pick(pools[kind] || pools.all, limit, null, { perGenre: Math.ceil(limit / 2) + (kind === 'must_see' ? 1 : 0) });
-  return { results: results.map(withWhen), profile };
+  return { results: await withOverviews(results.map(withWhen)), profile };
 }
 
 // Per stemming: welke genres passen (met gewicht) en welke er juist niet bij horen. "bios" kiest uit wat er draait.
@@ -393,7 +393,7 @@ export async function tonight(user, { mood = 'verras', type = 'all', maxRuntime 
   const results = pick(fits.sort((a, b) => rank(b) - rank(a)), count, null, { perGenre: Math.max(1, count - 1), perSeed: 1 })
     .map((c) => ({ ...withWhen(c), reason: c.onList ? `Staat al op je watchlist · ${c.reason.replace(/^./, (x) => x.toLowerCase())}` : c.reason,
       ...(m.cinema ? { shows: nextShows(c.cinema, { limit: 4, day: nextShows(c.cinema, { limit: 1, day: today }).length ? today : null }) } : {}) }));
-  return { results, profile, mood: moods.join(','), moods };
+  return { results: await withOverviews(results), profile, mood: moods.join(','), moods };
 }
 
 /**
@@ -405,7 +405,7 @@ export async function digest(user, { limit = 3 } = {}) {
   const done = new Set(db.getTipped(user.id).map(key));
   const strict = fitsTaste(profile, true);
   const ok = items.filter((c) => !c.onList && !done.has(key(c)) && (isFresh(c) || nowPlaying(c)) && strict(c));
-  return { results: pick(ok, limit, null, { perGenre: 2, perSeed: 1 }).map(withWhen), profile };
+  return { results: await withOverviews(pick(ok, limit, null, { perGenre: 2, perSeed: 1 }).map(withWhen)), profile };
 }
 /** Eén tip op verzoek (/tip): de beste nieuwe titel of bioscoopfilm die nog niet eerder is getipt. */
 export async function nextTip(user) {
@@ -501,7 +501,7 @@ export async function groupPicks(users, { kind = 'home', mood = 'verras', type =
   const results = pick(sorted.filter(at), count, used, limits);
   // Drie mensen die veel gezien hebben houden weinig nieuws over: vul dan aan met ouder werk op jullie diensten.
   if (kind === 'home' && results.length < count) results.push(...pick(sorted.filter((c) => c.available), count - results.length, used, limits));
-  return { results: results.map(groupCard), services };
+  return { results: await withOverviews(results.map(groupCard)), services };
 }
 /** Wat de bot uit zichzelf aan de groep meldt: nieuw, voor iedereen boven de lat en nog niet eerder gemeld. */
 export async function groupDigest(users, tipped, { limit = 3 } = {}) {

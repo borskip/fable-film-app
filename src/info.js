@@ -22,8 +22,9 @@ export async function titleInfo(user, type, id) {
   const overview = f.overview || await englishOverview(type, id).catch(() => '');
   const cinema = programme?.find((x) => x.id === id)?.cinemas;
   return { ...normalize(f, type), overview, released, coming, when: coming ? comingLine(f.release_date, dutch) : null, backdrop: f.backdrop_path || null, original: f.original_title || f.original_name || null, tagline: f.tagline || '', genres: (f.genres || []).map((g) => g.name), runtime: runtimeOf(f),
-    seasons: f.number_of_seasons || null, makers: (type === 'tv' ? names(f.created_by) : names(crew.filter((c) => c.job === 'Director'))).slice(0, 3), writers: type === 'movie' ? names(crew.filter((c) => ['Screenplay', 'Writer'].includes(c.job))).slice(0, 3) : [],
+    seasons: f.number_of_seasons || null, makers: (type === 'tv' ? names(f.created_by) : names(crew.filter((c) => c.job === 'Director'))).slice(0, 3), writers: type === 'movie' ? names(crew.filter((c) => ['Screenplay', 'Writer', 'Story', 'Novel', 'Book', 'Author'].includes(c.job))).slice(0, 3) : [],
     cast: (f.credits?.cast || []).slice(0, 12).map((c) => ({ name: c.name, role: c.character || '', photo: c.profile_path || null })), trailer: trailerOf(f), imdb: imdbOf(f),
+    themes: (f.keywords?.keywords || f.keywords?.results || []).map((k) => k.name).slice(0, 15), partOf: f.belongs_to_collection?.name || null, countries: (f.production_countries || []).map((c) => c.name),
     services: mine, others: servicesFor(f, SERVICES.map((s) => s.key)).filter((k) => !mine.includes(k)), shows: cinema ? nextShows(cinema, { limit: 6 }) : [] };
 }
 /** Voegt trailer en IMDb-link toe aan titels voor Telegram. Lukt dat niet snel genoeg, dan blijven ze zoals ze zijn. */
