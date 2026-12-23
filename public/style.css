@@ -264,3 +264,10 @@ nav i { display: none; font-style: normal; }
 @media (max-width: 720px) {
   #info { width: 100vw; max-width: 100vw; margin: auto 0 0; max-height: calc(100dvh - 24px); border-radius: 18px 18px 0 0; border-width: 1px 0 0; }
 }
+
+/* films die nog moeten komen */
+.noposter { display: grid; justify-items: center; gap: 10px; padding: 40px 12px; text-align: center; }
+.noposter b { font-size: 14px; line-height: 1.3; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.badge.rating.soon { color: var(--accent-2); }
+.grid-head { grid-column: 1 / -1; margin-top: 14px; }
+.grid-head h2 { margin: 0; } .grid-head p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }

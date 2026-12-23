@@ -6,9 +6,10 @@ import { recommend, tonight, nextTip, digest, MOODS, FRESH_DAYS, parseMoods, moo
 import { preview, commit } from './import.js';
 import { chat, chatEnabled, announce } from './chat.js';
 import { withLinks } from './info.js';
+import { upcoming, arrivals } from './upcoming.js';
 import { isMember, isAccessCode, tooManyTries, missed } from './auth.js';
 import { onGroupMessage, onGroupCallback, onGroupMembership, GROUP_COMMANDS } from './group.js';
-import { tg, send, sendView, sendPlain, whileTyping, typing, esc, cut, icon, label, facts as factsOf, showsOf, bookButton, bookButtons, timeOf, infoRow, posterPreview, SCORES, VERDICT_ICON, NOTIFY_LABEL, botUsername, ignoreUnchanged } from './telegram.js';
+import { tg, send, sendView, sendPlain, whileTyping, typing, esc, cut, icon, label, facts as factsOf, showsOf, bookButton, bookButtons, timeOf, infoRow, posterPreview, comingShort, SCORES, VERDICT_ICON, NOTIFY_LABEL, botUsername, ignoreUnchanged } from './telegram.js';
 
 const help = () => `${chatEnabled
   ? 'Praat gewoon tegen me: <i>“iets spannends voor vanavond, niet te lang”</i>, <i>“gisteren Dune gezien, geweldig”</i> of <i>“is The Bear iets voor mij?”</i>. Ik ken je smaak, je watchlist en je archief.'
@@ -17,6 +18,7 @@ const help = () => `${chatEnabled
 /tips – nieuw op je diensten en in de bios, op jouw smaak
 /nieuw – wat de afgelopen maand op je diensten kwam (/nieuw vers: alleen nieuwe releases)
 /bios – wat er bij Pathé, Vue en LUX draait voor jou
+/binnenkort – waar je naar uit kunt kijken, tot anderhalf jaar vooruit
 /vanavond – drie titels voor nu, op jouw stemming
 /tip – één tip, nu meteen
 /watchlist – wat je nog wilt zien
@@ -46,12 +48,12 @@ function watchlistView(user) {
   const all = db.getWatchlist(user.id);
   if (!all.length) return { text: '📋 Je watchlist is leeg. Vraag om /tips of stuur een titel.', reply_markup: { inline_keyboard: [] } };
   const items = all.slice(0, 20);
-  const lines = items.map((m, i) => `${i + 1}. ${icon(m.type)} <b>${esc(label(m))}</b>`);
+  const lines = items.map((m, i) => `${i + 1}. ${icon(m.type)} <b>${esc(label(m))}</b>${esc(comingShort(m))}`);
   const more = all.length > items.length ? `\n\n…en nog ${all.length - items.length} op de website.` : '';
   return {
     text: `📋 <b>Je watchlist</b> (${all.length})\n\n${lines.join('\n')}${more}\n\n👁 = gezien (naar je archief) · 🗑 = verwijderen`,
     reply_markup: { inline_keyboard: items.map((m, i) => [
-      { text: `👁 ${i + 1}. ${cut(m.title, 30)}`, callback_data: `w:${m.type}:${m.id}` },
+      m.coming ? { text: `🔭 ${i + 1}. ${cut(m.title, 30)}`, url: `https://www.themoviedb.org/movie/${m.id}` } : { text: `👁 ${i + 1}. ${cut(m.title, 30)}`, callback_data: `w:${m.type}:${m.id}` },
       { text: '🗑', callback_data: `r:${m.type}:${m.id}` },
     ]) },
   };
@@ -69,13 +71,41 @@ function archiveView(user, query) {
   return { text: `${head}\n\n${words.length ? `Gevonden voor <b>${esc(query)}</b>:` : 'Laatst toegevoegd:'}\n${lines.join('\n')}${more}` };
 }
 const actionRow = (user, k) => { const [type, id] = k.split(':'); return [{ text: `${db.inWatchlist(user.id, type, Number(id)) ? '✅' : '➕'} Watchlist`, callback_data: `t:${k}` }, { text: '👁 Gezien', callback_data: `a:${k}` }, { text: '✕ Geen zin in', callback_data: `h:${k}` }]; };
+/** Verwachte films als één lijst. */
+function upcomingView(user, results) {
+  if (!results.length) return { text: '🔭 Ik zie nog niets aankomen dat duidelijk bij je past. Hoe meer je beoordeelt, hoe beter ik het zie aankomen.' };
+  const lines = results.map((m, i) => `${i + 1}. 🎬 <b>${esc(label(m))}</b>\n     📅 ${esc(m.when)}\n     <i>${esc(m.reason)}</i>`);
+  return { text: `🔭 <b>Om naar uit te kijken</b>\n\n${lines.join('\n')}\n\n➕ = op je watchlist. Ik houd ze bij en laat het je weten zodra ze te zien zijn.`,
+    reply_markup: { inline_keyboard: results.map((m) => [listButton(user, m)]) } };
+}
+/** Films van je watchlist waar je op wachtte en die nu te zien zijn. */
+export async function sendArrivals(user) {
+  const list = await arrivals(user);
+  for (const { m, bit } of list) {
+    db.markAnnounced(user.id, m.id, bit);
+    const [linked] = await withLinks([m]), view = cardView(user, linked);
+    await sendView(user.telegram_chat_id, { ...view, text: `🎉 <b>Je wachtte op deze film: ${bit === 1 ? 'hij draait nu in de bios' : 'je kunt hem nu thuis kijken'}!</b>\n\n${view.text}` });
+  }
+  return list.length;
+}
+/** Hooguit eens in de vier weken, bij de gewone tips: één film die nog moet komen en echt bij je past. */
+async function sendAhead(user) {
+  if ((db.userById(user.id).last_ahead_at || 0) > Date.now() - 28 * 864e5) return false;
+  const done = new Set(db.getTipped(user.id).map((x) => `${x.type}:${x.id}`));
+  const m = (await upcoming([user], { limit: 10 })).find((x) => x.strong && !done.has(`movie:${x.id}`));
+  if (!m) return false;
+  db.touchAhead(user.id); db.markTipped(user.id, m);
+  const view = cardView(user, (await withLinks([m]))[0]);
+  await sendView(user.telegram_chat_id, { ...view, text: `🔭 <b>Alvast voor later</b>\nZet hem op je watchlist, dan laat ik het weten als hij draait.\n\n${view.text}` }, { disable_notification: true });
+  return true;
+}
 /** Eén titel als kaart met knoppen. extraRow: extra knoppenrij (bijvoorbeeld "andere tip"). */
 function cardView(user, m, extraRow) {
   const facts = factsOf(m);
   const shows = m.shows?.length ? `🎟 ${m.shows.map((s) => `${esc(s.cinema)} ${timeOf(s.at)}${s.version ? ` (${esc(s.version)})` : ''}`).join(' · ')}` : null;
   const text = [`${icon(m.type)} <b>${esc(label(m))}</b>`, facts && esc(facts), m.when && `📅 ${esc(m.when)}`, shows, m.reason && `<i>${esc(m.reason)}</i>`, m.overview && `\n${esc(cut(m.overview, 320))}`].filter(Boolean).join('\n');
   const k = `${m.type}:${m.id}`;
-  const rows = [actionRow(user, k)];
+  const rows = [actionRow(user, k).filter((b) => !(m.coming && b.callback_data.startsWith('a:')))]; // nog niet uit: "gezien" kan niet
   const book = bookButtons(m);
   if (book.length) rows.push(book);
   if (extraRow) rows.push(extraRow);
@@ -187,6 +217,7 @@ export async function sendTip(user, { scheduled = false } = {}) {
       return null;
     });
     if (sent == null) return false;
+    await sendAhead(user).catch((err) => console.error('vooruitblik mislukt:', err.message));
     await askSeen(user).catch((err) => console.error('gezien-vraag mislukt:', err.message));
     return sent;
   }
@@ -300,6 +331,7 @@ async function onMessage(msg) {
     }
     case 'tip': return sendTip({ ...user, telegram_chat_id: chat });
     case 'vanavond': return sendView(chat, moodView());
+    case 'binnenkort': case 'verwacht': return sendView(chat, upcomingView(user, await whileTyping(chat, () => upcoming([user], { limit: 8 }))));
     case 'watchlist': case 'lijst': return sendView(chat, watchlistView(user));
     case 'archief': case 'gezien_lijst': return sendView(chat, archiveView(user, arg));
     case 'gezien': return arg ? plainSearch(chat, user, arg, { seen: true }) : send(chat, 'Gebruik: <code>/gezien Titel</code>. Of stuur een lijst met titels (één per regel) om er veel tegelijk te archiveren.');
@@ -444,6 +476,7 @@ export const COMMANDS = [
   ['tips', 'Nieuw op je diensten en in de bios, op jouw smaak'],
   ['tip', 'Eén tip, nu meteen'],
   ['bios', 'Wat er draait bij Pathé, Vue en LUX'],
+  ['binnenkort', 'Films om naar uit te kijken'],
   ['nieuw', 'Wat de afgelopen maand op je diensten kwam'],
   ['watchlist', 'Wat je nog wilt zien'],
   ['archief', 'Wat je gezien hebt'],

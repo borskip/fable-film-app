@@ -5,6 +5,7 @@ import { LLM } from './config.js';
 import * as db from './db.js';
 import { search, details, full, runtimeOf, peopleOf } from './tmdb.js';
 import { recommend, tonight, feed, MOODS, FRESH_DAYS, nextShows, groupPicks, groupWatchlist, groupServices } from './recommend.js';
+import { upcoming } from './upcoming.js';
 import { cinemaProgramme } from './cinema.js';
 import { SERVICES, serviceName, servicesFor } from './services.js';
 import { TIP_TIMEZONE } from './config.js';
@@ -21,6 +22,7 @@ Zo werk je:
 - Laat concrete titels die je aanraadt of bespreekt ook zien met show_cards. Daar komen knoppen onder waarmee de gebruiker ze met één tik op de watchlist zet of als gezien markeert. Herhaal in je tekst dan niet nog eens alle details van die kaarten.
 - Vertelt iemand dat die iets gezien heeft, zoek de titel op en archiveer hem met mark_seen. Blijkt uit de woorden wat die ervan vond, geef dat oordeel dan mee; zo niet, archiveer zonder oordeel en vraag in één zin wat die ervan vond. Bij meerdere titels in één bericht doe je ze allemaal.
 - Twijfel je welke titel bedoeld wordt (remake, zelfde naam, film of serie), vraag het dan voordat je iets opslaat.
+- Films die nog moeten komen (tot anderhalf jaar vooruit) haal je uit upcoming. Gebruik dat als de gebruiker ernaar vraagt, of als hij enthousiast is over een maker of reeks waar iets nieuws van aankomt; noem er uit jezelf dan hooguit één, in één zin. Vraagt iemand wat hij nu kan kijken, kom dan niet met films die nog niet uit zijn. Zo'n film mag gewoon op de watchlist, ook zonder poster of datum: de app vult dat later aan en meldt het als hij te zien is. Een datum is nog geen belofte: zeg "verwacht" als de Nederlandse datum er niet is.
 - Weggeveegde titels: "geen zin in" zegt niets over de smaak, "niet mijn smaak" wel. Gebruik dismiss met about_taste alleen als de gebruiker laat blijken dat het genre, de maker of het soort film hem niet ligt; anders zonder.
 - Onder jouw kaarten zitten knoppen. Wat de gebruiker daarmee deed staat in de regel context; houd er rekening mee en stel die titels niet opnieuw voor.
 - Zeg na een wijziging kort wat je gedaan hebt. Beweer nooit dat iets is opgeslagen als de tool dat niet heeft bevestigd.
@@ -42,7 +44,7 @@ const VERDICT_NAME = { 2: 'geweldig', 1: 'leuk', 0: 'oké', [-1]: 'niks' };
 const HIDE_NAME = { skip: 'geen zin in', taste: 'niet mijn smaak' };
 const ref = { type: { type: 'string', enum: ['movie', 'tv'] }, id: { type: 'integer' } };
 const obj = (properties, required = []) => ({ type: 'object', properties, required });
-const brief = (m) => ({ type: m.type, id: m.id, title: m.title, year: m.year, tmdb_rating: m.rating });
+const brief = (m) => ({ type: m.type, id: m.id, title: m.title, year: m.year, tmdb_rating: m.rating, ...(m.coming ? { not_released_yet: true, expected: m.released || 'datum onbekend' } : {}) });
 /** Gratis modellen geven een id soms als tekst of verzinnen een type: controleer voordat er iets wordt opgeslagen. */
 function titleRef(input) {
   const id = Number(input?.id);
@@ -51,7 +53,7 @@ function titleRef(input) {
 }
 
 function titleList(input) { return (Array.isArray(input) ? input : []).map(titleRef); }
-const GROUP_SKIP = new Set(['get_watchlist', 'search_archive', 'recommend', 'remove_from_archive', 'set_tip_schedule']); // privé of alleen zinvol voor één persoon
+const GROUP_SKIP = new Set(['upcoming', 'get_watchlist', 'search_archive', 'recommend', 'remove_from_archive', 'set_tip_schedule']); // privé of alleen zinvol voor één persoon
 /** Tools voor in een groepschat: de persoonlijke tools gelden voor de afzender, plus kiezen voor en met de hele groep. */
 function groupToolsFor(user, group, hooks, touched) {
   const { note, tool, tools } = toolsFor(user, hooks, touched);
@@ -68,6 +70,8 @@ function groupToolsFor(user, group, hooks, touched) {
           fits: Object.fromEntries(m.by.map((x) => [x.name, x.wants ? `${x.level}, staat op de watchlist` : x.level])), overview: (m.overview || '').slice(0, 180) })),
           ...(results.length ? {} : { note: 'Niets gevonden dat bij iedereen past en dat niemand al zag.' }) };
       }),
+    tool('group_upcoming', 'Films die nog in de bioscoop moeten komen en bij de groep passen, tot 18 maanden vooruit, met per persoon hoe goed.', obj({ within_months: { type: 'integer' } }), async ({ within_months }) => ({
+      results: (await upcoming(group.users, { months: Number(within_months) || 18, limit: 6 })).map((m) => ({ ...brief(note(m)), when: m.when, why: m.reason, fits: Object.fromEntries((m.by || []).map((x) => [x.name, x.level])) })) })),
     tool('group_watchlist', 'De watchlists van de groep samen: per titel wie hem wil zien en wie hem al gezien heeft.', obj({}), () => ({ items: groupWatchlist(group.users).slice(0, 40).map((m) => ({ ...brief(note(m)), wanted_by: m.wants.map(nameOf), seen_by: m.seen.map(nameOf) })) })),
     tool('start_vote', 'Start in de groep een stemming over twee tot zes titels. Er komt een bericht met knoppen; de app telt de stemmen.', obj({ titles: { type: 'array', items: obj(ref, ['type', 'id']) } }, ['titles']), async ({ titles }) => {
       const list = titleList(titles).slice(0, 6);
@@ -137,6 +141,8 @@ function toolsFor(user, hooks, touched) {
         const results = (await recommend(user, { type, limit: n + exclude.length, kind: { tips: 'all', best: 'all' }[kind] || kind, recent })).results.filter((m) => !skip.has(`${m.type}:${m.id}`)).slice(0, n).map(tip);
         return { results, ...(results.length ? {} : { note: 'Niets gevonden dat bij de smaak past. Zeg dat eerlijk; stel eventueel een andere soort tip voor.' }) };
       }),
+    tool('upcoming', 'Films die nog in de bioscoop moeten komen en bij de smaak passen, tot 18 maanden vooruit, met verwachte datum.', obj({ within_months: { type: 'integer' }, count: { type: 'integer' } }), async ({ within_months, count }) => ({
+      results: (await upcoming([user], { months: Number(within_months) || 18, limit: Math.min(Math.max(Number(count) || 6, 1), 12) })).map((m) => ({ ...brief(note(m)), when: m.when, why: m.reason, overview: (m.overview || '').slice(0, 200) })) })),
     tool('get_showtimes', 'Voorstellingen van een film in de bioscopen in de buurt (Pathé, Vue, LUX Nijmegen) voor de komende dagen, met link om te boeken. Geeft ook aan als de film daar niet draait.', obj({ id: { type: 'integer', description: 'TMDb-id van de film' }, day: { type: 'string', description: 'Optioneel: datum JJJJ-MM-DD' } }, ['id']), async ({ id, day }) => {
       const { id: movieId } = titleRef({ type: 'movie', id });
       const hit = (await cinemaProgramme()).find((x) => x.id === movieId);
@@ -292,7 +298,7 @@ export const transcript = (user) => db.getChat(user.id).map((m) => ({ role: m.ro
 const REFS = /\n\[titels uit deze beurt: [^\]]*\]$/;
 const stripRefs = (s) => String(s || '').replace(REFS, '');
 /** Wat van een kaart bewaard wordt om hem later op de website opnieuw te tonen. */
-const keepCard = (m) => ({ type: m.type, id: m.id, title: m.title, year: m.year, poster: m.poster, rating: m.rating, reason: m.reason, services: m.services || [], runtime: m.runtime || null, overview: (m.overview || '').slice(0, 300), cinema: m.cinema || undefined, known: m.known });
+const keepCard = (m) => ({ type: m.type, id: m.id, title: m.title, year: m.year, poster: m.poster, rating: m.rating, reason: m.reason, services: m.services || [], runtime: m.runtime || null, released: m.released || undefined, coming: m.coming || undefined, when: m.when || undefined, overview: (m.overview || '').slice(0, 300), cinema: m.cinema || undefined, known: m.known });
 
 async function turn(user, text, hooks, { via, group = null }) {
   const history = group ? db.getGroupChat(group.chatId) : db.getChat(user.id);

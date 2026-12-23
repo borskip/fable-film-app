@@ -8,7 +8,7 @@ const P = { nolan: { id: 525, name: 'Christopher Nolan' }, mann: { id: 638, name
   tarantino: { id: 138, name: 'Quentin Tarantino' }, zemeckis: { id: 24, name: 'Robert Zemeckis' }, gilligan: { id: 66633, name: 'Vince Gilligan' } };
 const film = (id, title, date, genres, provider, runtime, director, extra = {}) =>
   ({ id, media_type: 'movie', title, release_date: date, poster_path: `/${id}.jpg`, vote_average: 8.1, vote_count: 9000, genres, provider, runtime, director, kw: director === P.nolan ? 1 : 2, overview: `Beschrijving van ${title}.`, ...extra });
-const MOVIES = [
+export const MOVIES = [
   film(27205, 'Inception', '2010-07-15', [G.scifi, G.action], 8, 148, P.nolan, { vote_average: 8.37 }),
   film(157336, 'Interstellar', '2014-11-05', [G.scifi, G.drama], 119, 169, P.nolan, { vote_average: 8.45 }),
   film(577922, 'Tenet', '2020-08-22', [G.scifi, G.action], 1899, 150, P.nolan, { vote_average: 7.2 }),
@@ -23,6 +23,9 @@ const MOVIES = [
   { id: 1399, media_type: 'tv', name: 'Game of Thrones', first_air_date: '2011-04-17', poster_path: null, vote_average: 8.4, vote_count: 9000, genres: [G.drama, G.tvscifi], provider: 1899, episode_run_time: [60], kw: 2, overview: 'Strijd om de troon.', seasons: [{ season_number: 8, air_date: '2019-04-14' }] },
   { id: 66732, media_type: 'tv', name: 'Stranger Things', first_air_date: '2016-07-15', poster_path: null, vote_average: 8.6, vote_count: 9000, genres: [G.tvscifi, G.mystery], provider: 8, episode_run_time: [50], kw: 2, overview: 'Kinderen en het ondersteboven.', seasons: [{ season_number: 5, air_date: new Date(Date.now() - 10 * 864e5).toISOString().slice(0, 10) }] },
   { id: 500, media_type: 'person', name: 'Iemand' },
+  // Nog niet uit: met Nederlandse datum, zonder poster en zonder Nederlandse datum, en helemaal zonder datum.
+  ...[[9001, 'Nolans Volgende', 200, P.nolan, '/9001.jpg', 200], [9002, 'Verre Toekomst', 400, P.nolan, null, null]].map(([id, title, d, dir, poster, nl]) => film(id, title, new Date(Date.now() + d * 864e5).toISOString().slice(0, 10), [G.scifi, G.action], 0, null, dir, { future: true, poster_path: poster, vote_average: 0, vote_count: 0, popularity: 40, release_dates: { results: nl ? [{ iso_3166_1: 'NL', release_dates: [{ type: 3, release_date: new Date(Date.now() + nl * 864e5).toISOString() }] }] : [] } })),
+  film(9003, 'Ooit Misschien', '', [G.scifi], 0, null, P.nolan, { future: true, poster_path: null, vote_average: 0, vote_count: 0 }),
 ];
 const brief = ({ genres, provider, director, creator, kw, runtime, episode_run_time, ...m }) => ({ ...m, genre_ids: (genres || []).map((g) => g.id) });
 export const sent = [];       // alle Telegram-API calls van de bot
@@ -112,17 +115,17 @@ export const mock = http.createServer(async (req, res) => {
     tmdbHits.push(url.pathname + url.search);
     const p = url.pathname.replace('/3', '');
     const one = /^\/(movie|tv)\/(\d+)$/.exec(p);
-    const ofType = (t) => MOVIES.filter((m) => m.media_type === t).map(brief);
+    const ofType = (t, future = false) => MOVIES.filter((m) => m.media_type === t && !!m.future === future).map(brief);
     if (one) {
       const m = MOVIES.find((x) => x.id === +one[2] && x.media_type === one[1]);
       out = m && { ...m, keywords: { keywords: [{ id: m.kw, name: m.kw === 1 ? 'tijd' : 'overig' }] }, recommendations: { results: ofType(m.media_type).filter((x) => x.id !== m.id) },
         credits: { crew: m.director ? [{ ...m.director, job: 'Director' }] : [], cast: [{ id: 1, name: 'Acteur Een', character: 'Held' }] }, created_by: m.creator ? [m.creator] : [],
         videos: { results: [{ site: 'YouTube', key: 'teaser12345', type: 'Teaser', official: true, iso_639_1: 'en' }, { site: 'YouTube', key: 'trailer1234', type: 'Trailer', iso_639_1: 'en' }] }, external_ids: { imdb_id: `tt${1000000 + m.id}` }, backdrop_path: `/b${m.id}.jpg`,
         'watch/providers': { results: { NL: { flatrate: [{ provider_id: m.provider }] } } } };
-    } else if (/^\/discover\/(movie|tv)$/.test(p)) out = { results: +url.searchParams.get('page') > 1 ? [] : ofType(p.split('/')[2]) };
+    } else if (/^\/discover\/(movie|tv)$/.test(p)) out = { results: +url.searchParams.get('page') > 1 ? [] : ofType(p.split('/')[2], (url.searchParams.get('release_date.gte') || url.searchParams.get('primary_release_date.gte') || '') > today()) };
     else if (/^\/genre\/(movie|tv)\/list$/.test(p)) out = { genres: Object.values(G) };
     else if (p === '/search/multi') out = { results: MOVIES.filter((m) => (m.title || m.name).toLowerCase().includes(url.searchParams.get('query'))).map(brief) };
-    else if (p === '/trending/all/week') out = { results: MOVIES.map(brief) };
+    else if (p === '/trending/all/week') out = { results: MOVIES.filter((m) => !m.future).map(brief) };
     else if (p === '/search/movie') out = { results: MOVIES.filter((m) => m.media_type === 'movie' && m.title.toLowerCase().includes(url.searchParams.get('query'))).map(brief) };
   }
   res.writeHead(out ? status : 404, { 'content-type': 'application/json' }).end(JSON.stringify(out || { status_message: 'not found' }));

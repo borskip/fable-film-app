@@ -6,7 +6,7 @@ const state = {
   watchlist: [], archive: [], hidden: [], hiddenItems: [], telegram: { linked: false }, services: [], allServices: [], moods: [],
   results: [], error: null, code: null,
   tab: 'foryou', mode: 'feed', rtype: 'all', recent: false,
-  feed: null, feedError: null, feedStale: false, profile: { count: 0, genres: [], people: [], themes: [] },
+  ahead: null, feed: null, feedError: null, feedStale: false, profile: { count: 0, genres: [], people: [], themes: [] },
   tonight: { moods: [], type: 'all', len: 0, picks: null, loading: false, shown: [], error: null },
   cal: null,                                   // wachtrij met bekende titels om te beoordelen
   afilter: 'all', aquery: '', alimit: 60,
@@ -44,8 +44,12 @@ const ratedCount = () => state.archive.filter((a) => a.score != null).length;
 // --- weergave ---
 const RATE = [[2, '❤️', 'Geweldig'], [1, '👍', 'Leuk'], [0, '😐', 'Oké (neutraal)'], [-1, '👎', 'Niks voor mij']];
 const ICON = { 2: '❤️', 1: '👍', 0: '😐', '-1': '👎' };
+/** Nog niet uit: dan valt er niets te beoordelen. */
+const isComing = (m) => !!m.coming && !seen(key(m));
+const dateOf = (m) => (m.released ? new Date(`${m.released}T12:00:00Z`).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short', year: 'numeric' }) : 'datum onbekend');
 function rateRow(m, ctx) {
   const a = seen(key(m));
+  if (isComing(m)) return ['rec', 'pick', 'chat', 'info'].includes(ctx) ? '<div class="rate"><button class="text" data-act="hide" title="Wegvegen; zegt niets over je smaak">✕ Geen zin in</button></div>' : '';
   const extra = ['rec', 'pick', 'chat', 'info'].includes(ctx) && !a ? `${ctx === 'chat' || ctx === 'info' ? '<button class="text half" data-act="seen">👁 Gezien</button>' : ''}<button class="text ${ctx === 'chat' || ctx === 'info' ? 'half' : ''}" data-act="hide" title="Wegvegen; zegt niets over je smaak">✕ Geen zin in</button>`
     : ctx === 'hid' ? `<button class="text ${m.kind === 'taste' ? 'active' : ''}" data-act="${m.kind === 'taste' ? 'skipkind' : 'tastekind'}" aria-pressed="${m.kind === 'taste'}" title="Telt mee in je smaak">🚫 Niet mijn smaak</button>`
     : ctx === 'cal' ? '<button class="text" data-act="skip" title="Overslaan">Niet gezien</button>'
@@ -57,10 +61,10 @@ function posterHtml(m, ctx) {
   const a = ctx !== 'arch' && seen(key(m));
   const where = m.services?.length ? `<div class="svc">${m.services.map((s) => `<span>${esc(serviceName(s))}</span>`).join('')}</div>`
     : m.available === false ? `<div class="svc"><span class="off">${m.elsewhere ? 'Elders te streamen' : 'Niet op je diensten'}</span></div>` : '';
-  return `<div class="poster" data-info role="button" tabindex="0" aria-label="Meer over ${esc(m.title)}">${m.type === 'tv' ? '📺' : '🎬'}
+  return `<div class="poster" data-info role="button" tabindex="0" aria-label="Meer over ${esc(m.title)}">${m.poster ? (m.type === 'tv' ? '📺' : '🎬') : `<span class="noposter">${m.type === 'tv' ? '📺' : isComing(m) ? '🔭' : '🎬'}<b>${esc(m.title)}</b></span>`}
       ${m.poster ? `<img loading="lazy" alt="" src="https://image.tmdb.org/t/p/w342${esc(m.poster)}">` : ''}
       <span class="badge type">${m.type === 'tv' ? 'Serie' : 'Film'}</span>
-      ${ctx === 'arch' && m.score != null ? `<span class="badge rating">${ICON[m.score]}</span>` : a ? '<span class="badge rating seenmark">✓ Gezien</span>' : m.rating ? `<span class="badge rating">★ ${m.rating}</span>` : ''}
+      ${ctx === 'arch' && m.score != null ? `<span class="badge rating">${ICON[m.score]}</span>` : a ? '<span class="badge rating seenmark">✓ Gezien</span>' : isComing(m) ? '<span class="badge rating soon">🔭 Verwacht</span>' : m.rating ? `<span class="badge rating">★ ${m.rating}</span>` : ''}
       ${where}</div>`;
 }
 function mainButtons(m, ctx) {
@@ -82,7 +86,7 @@ function card(m, ctx) {
     ${posterHtml(m, ctx)}
     <div class="info">
       <div><div class="title" title="${esc(m.title)}">${esc(m.title)}</div><div class="year">${esc(m.year || '—')}${when ? ` · gezien ${when}` : ''}</div>
-        ${m.when ? `<div class="when">${esc(m.when)}</div>` : ''}${m.reason ? `<div class="reason">${esc(m.reason)}</div>` : ''}${m.whoHtml || ''}</div>
+        ${m.when || isComing(m) ? `<div class="when">${esc(m.when || `Verwacht: ${dateOf(m)}`)}</div>` : ''}${m.reason ? `<div class="reason">${esc(m.reason)}</div>` : ''}${m.whoHtml || ''}</div>
       <div class="actions">${mainButtons(m, ctx)}</div>${rateRow(m, ctx)}
     </div></article>`;
 }
@@ -138,7 +142,9 @@ function renderForYou() {
   else if (state.feedError) html = `<div class="grid">${empty('⚠️', esc(state.feedError))}</div>`;
   else if (!state.feed) html = `<div class="rail">${skeletons(8)}</div><div class="rail">${skeletons(8)}</div>`;
   else {
-    const rows = state.feed.map((s) => ({ ...s, items: s.items.filter((m) => !seen(key(m)) && !state.hidden.includes(key(m)) && (s.key !== 'watchlist' || state.watchlist.some((w) => key(w) === key(m)))) }))
+    const shown = new Set(state.feed.flatMap((s) => s.items.map(key)));
+    const ahead = state.rtype === 'tv' ? [] : (state.ahead || []).filter((m) => !shown.has(key(m)));
+    const rows = [...state.feed, { key: 'ahead', title: '🔭 Om naar uit te kijken', subtitle: 'Komt nog in de bios, soms pas over een jaar. Zet het vast op je watchlist: we houden het voor je bij.', items: ahead }].map((s) => ({ ...s, items: s.items.filter((m) => !seen(key(m)) && !state.hidden.includes(key(m)) && (s.key !== 'watchlist' || state.watchlist.some((w) => key(w) === key(m)))) }))
       .filter((s) => s.items.length);
     html = rows.length ? rows.map((s) => `<section class="row" data-row="${esc(s.key)}"><h3>${esc(s.title)}</h3>${s.subtitle ? `<p>${esc(s.subtitle)}</p>` : ''}
       <div class="rail">${s.items.map((m) => card(m, 'rec')).join('')}</div></section>`).join('')
@@ -166,7 +172,9 @@ function render() {
   renderForYou();
   $('#results').innerHTML = state.error ? empty('⚠️', esc(state.error))
     : state.results.length ? state.results.map((m) => card(m, 'search')).join('') : empty('🔍', 'Niets gevonden. Probeer een andere titel.');
-  $('#list').innerHTML = state.watchlist.length ? state.watchlist.map((m) => card(m, 'list')).join('')
+  const now = state.watchlist.filter((m) => !m.coming), later = state.watchlist.filter((m) => m.coming).sort((a, b) => (a.released || '9').localeCompare(b.released || '9'));
+  $('#list').innerHTML = state.watchlist.length ? now.map((m) => card(m, 'list')).join('')
+    + (later.length ? `<div class="grid-head"><h2>🔭 Nog niet uit</h2><p>Poster en datum worden vanzelf aangevuld. Via Telegram hoor je het als ze te zien zijn.</p></div>${later.map((m) => card(m, 'list')).join('')}` : '')
     : empty('🍿', 'Je watchlist is leeg. Zoek een titel of pak er een uit je tips, hier of via Telegram.');
   renderArchive();
   if (state.tab === 'chat') renderChat();
@@ -390,6 +398,8 @@ async function loadFeed() {
     const data = await api('GET', `/feed?type=${state.rtype}${state.recent ? '&recent=1' : ''}`);
     if (seq !== feedSeq) return;
     state.feed = data.sections; state.profile = data.profile;
+    // De vooruitblik komt er later bij, zodat de gewone tips er niet op hoeven te wachten.
+    api('GET', '/upcoming').then(({ results }) => { if (seq === feedSeq) { state.ahead = results; render(); } }, () => {});
   } catch (err) {
     if (seq !== feedSeq) return;
     state.feed = []; state.feedError = err.message;
@@ -486,7 +496,7 @@ function fetchInfo(k) {
   return infoCache.get(k);
 }
 /** Wat we al van een titel weten, zodat het scherm meteen iets laat zien. */
-const knownTitle = (k) => [state.feed?.flatMap((s) => s.items), state.tonight.picks, state.duo.picks, state.convo.messages.flatMap((m) => m.cards || []), state.results, state.cal, state.watchlist, state.archive, state.hiddenItems, state.duo.overview?.watchlist]
+const knownTitle = (k) => [state.ahead, state.feed?.flatMap((s) => s.items), state.tonight.picks, state.duo.picks, state.convo.messages.flatMap((m) => m.cards || []), state.results, state.cal, state.watchlist, state.archive, state.hiddenItems, state.duo.overview?.watchlist]
   .flatMap((l) => l || []).filter((m) => key(m) === k).sort((a, b) => (b.overview || '').length - (a.overview || '').length)[0];
 async function openInfo(k) {
   const known = knownTitle(k), [type, id] = k.split(':');
@@ -515,8 +525,8 @@ function renderInfo() {
       <h3>${esc(m.title || 'Laden…')}</h3>
       <div class="year">${esc(facts)}${m.original && m.original !== m.title ? ` · ${esc(m.original)}` : ''}</div>
       ${m.genres?.length ? `<div class="year">${m.genres.map(esc).join(', ')}</div>` : ''}
-      ${m.tagline ? `<p class="tagline">${esc(m.tagline)}</p>` : ''}
-      <p class="plot">${esc(m.overview || (i.full ? 'Geen Nederlandse beschrijving beschikbaar.' : ''))}</p>
+      ${m.when && isComing(m) ? `<div class="when">🔭 ${esc(m.when)}</div>` : ''}${m.tagline ? `<p class="tagline">${esc(m.tagline)}</p>` : ''}
+      <p class="plot">${esc(m.overview || (i.full ? 'Nog geen beschrijving beschikbaar.' : ''))}</p>
       <div class="actions">${mainButtons(m, 'info')}</div>${rateRow(m, 'info')}
       ${i.full ? `<div class="facts">${names(m.type === 'tv' ? 'Bedacht door' : 'Regie', m.makers)}${names('Scenario', m.writers)}
         ${m.services.length ? `<p><span>Te zien op</span> <b class="ok">${svc(m.services)}</b></p>` : ''}${m.others.length ? `<p><span>${m.services.length ? 'Ook op' : 'Niet op je diensten, wel op'}</span> ${svc(m.others)}</p>` : ''}</div>

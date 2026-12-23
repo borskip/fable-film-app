@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { mock, mockUrl, sent, tmdbHits, aiHits, jwHits, ai, aiText, aiTool, today, problems, apiEnv } from './standin.js';
+import { mock, mockUrl, sent, tmdbHits, aiHits, jwHits, ai, aiText, aiTool, today, MOVIES, problems, apiEnv } from './standin.js';
 
 const DB = 'data/e2e.db', PORT = 3987, SECRET = 'e2e-secret', CHAT = 4242;
 for (const f of [DB, `${DB}-wal`, `${DB}-shm`]) rmSync(f, { force: true });
@@ -353,6 +353,35 @@ try {
     await web('POST', '/api/hidden', { type: 'movie', id: 872585 }); // de volgende stappen gaan ervan uit dat hij weg is
   });
 
+  await step('nog niet uit: apart van de tips, op de watchlist zonder poster, later aangevuld en gemeld', async () => {
+    const up = (await web('GET', '/api/upcoming')).data.results;
+    console.log('   ' + up.map((m) => `${m.title} – ${m.when} – ${m.reason}`).join(' | '));
+    assert.deepEqual(titles(up).sort(), ['Nolans Volgende', 'Verre Toekomst']);
+    assert.match(up.find((m) => m.id === 9001).when, /^Vanaf \d+ .* in de bios$/); assert.match(up.find((m) => m.id === 9002).when, /Nederlandse datum nog niet bekend|Verwacht in/);
+    assert.match(up[0].reason, /Christopher Nolan|Acteur Een/);
+    for (const id of [9002, 9003]) assert.equal((await web('POST', '/api/watchlist', { type: 'movie', id })).status, 200);
+    const mine = async (id) => (await getState()).watchlist.find((m) => m.id === id);
+    assert.deepEqual([(await mine(9002)).poster, (await mine(9002)).coming, (await mine(9003)).coming, (await mine(9003)).released], [null, true, true, null]);
+    const flat = (await web('GET', '/api/feed')).data.sections.flatMap((s) => s.items);
+    assert.ok(!flat.some((m) => [9001, 9002, 9003].includes(m.id)), 'niet tussen de gewone tips');
+    assert.ok(!(await web('POST', '/api/tonight', { mood: 'verras' })).data.results.some((m) => [9001, 9002, 9003].includes(m.id)), 'en niet bij vanavond');
+    await say('/binnenkort'); show('/binnenkort'); assert.match(last('sendMessage').text, /Om naar uit te kijken[\s\S]*Nolans Volgende/); assert.ok(!/Verre Toekomst/.test(last('sendMessage').text), 'staat al op de watchlist');
+    await say('/watchlist'); assert.match(last('sendMessage').text, /Ooit Misschien<\/b> · 🔭 datum onbekend/);
+    const run = (code) => new Promise((ok, no) => { const c = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', `import * as db from './src/db.js'; import { refreshWatchlists, arrivals } from './src/upcoming.js'; import { sendArrivals } from './src/bot.js'; const u = db.userByChat(${CHAT}); ${code}`], { env, stdio: ['ignore', 'pipe', 'inherit'] }); let o = ''; c.stdout.on('data', (d) => (o += d)); c.on('exit', (x) => (x ? no(new Error(`exit ${x}`)) : ok(o.trim()))); });
+    const film = MOVIES.find((m) => m.id === 9002), before = { ...film };
+    Object.assign(film, { poster_path: '/nieuw.jpg', release_date: today(-3), provider: 8, title: 'Verre Toekomst: Nu' });
+    // Een jaar later: niet vragen of hij gezien is zolang hij niet uit is; gegevens verversen; één keer melden.
+    assert.equal(await run(`db.db.prepare('UPDATE watchlist SET added_at = 1, asked_at = 1 WHERE id NOT IN (9001, 9002, 9003)').run(); db.db.prepare('UPDATE watchlist SET added_at = 1 WHERE id IN (9001, 9002, 9003)').run(); console.log(db.nextToAsk(u.id) ? 'vraagt' : 'stil')`), 'stil');
+    sent.length = 0;
+    assert.equal(await run(`db.db.prepare('UPDATE watchlist SET checked_at = 1 WHERE id = 9002').run(); db.db.prepare("DELETE FROM tmdb_cache WHERE key LIKE '/movie/9002%'").run(); await refreshWatchlists(); console.log(await sendArrivals(u), await sendArrivals(u))`), '1 0');
+    show('verwachte film is er');
+    assert.match(last('sendMessage').text, /Je wachtte op deze film: je kunt hem nu thuis kijken/); assert.match(last('sendMessage').text, /Verre Toekomst: Nu/);
+    assert.deepEqual([(await mine(9002)).poster, (await mine(9002)).coming], ['/nieuw.jpg', false]);
+    Object.assign(film, before);
+    for (const id of [9002, 9003]) await web('DELETE', `/api/watchlist/movie/${id}`);
+    await run(`db.db.prepare('UPDATE watchlist SET added_at = ?, asked_at = NULL').run(Date.now())`);
+  });
+
   await step('bot: lijst sturen importeert naar het archief', async () => {
     await say('Forrest Gump\nStranger Things\nGame of Thrones (2011)\nOnzin Titel Xyz'); show('lijst gestuurd');
     const m = last('sendMessage');
@@ -539,7 +568,10 @@ try {
     const code = `import * as db from './src/db.js'; import { sendTip } from './src/bot.js';
       const u = db.userByChat(${CHAT}); console.log(await sendTip(u, { scheduled: true }));`;
     assert.equal(await run(code), 'true');
-    const msgs = sent.slice(before).filter((m) => m.method === 'sendMessage');
+    const everything = sent.slice(before).filter((m) => m.method === 'sendMessage');
+    const msgs = everything.slice(0, everything.findIndex((m) => /Minder of vaker/.test(m.text)) + 1), ahead = everything.filter((m) => /Alvast voor later/.test(m.text));
+    assert.equal(ahead.length, 1, 'na de gewone tips één film om naar uit te kijken');
+    assert.ok(!buttons(ahead[0]).some((b) => /^a:/.test(b.callback_data)), 'nog niet uit, dus geen "gezien"-knop');
     assert.match(msgs[0].text, /Tenet staat sinds vandaag op HBO Max/, 'bericht van het taalmodel');
     assert.match(aiHits[0].messages.at(-1).content, /Smaak: houdt van/, 'smaak gaat mee');
     assert.ok(msgs.slice(1, -1).length >= 1 && msgs.slice(1, -1).every((m) => buttons(m).some((b) => /^t:/.test(b.callback_data))), 'kaarten met knoppen');
@@ -552,6 +584,7 @@ try {
     const mark = sent.length;
     assert.equal(await run(code), 'false');
     assert.equal(sent.length, mark, 'niets meer dat past: geen bericht');
+    assert.ok(!sent.slice(n).some((m) => /Alvast voor later/.test(m.text || '')), 'vooruitblik hooguit eens per vier weken');
     assert.ok(n <= mark);
     // Staat iets al een week op de watchlist: één keer vragen of het gezien is.
     const ask = `import * as db from './src/db.js'; import { sendTip } from './src/bot.js';

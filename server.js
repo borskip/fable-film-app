@@ -10,6 +10,7 @@ import { startVote } from './src/group.js';
 import { botUsername, startReceiving, stopPolling } from './src/telegram.js';
 import { isMember, isAccessCode, telegramUser, tooManyTries, missed, safeEqual } from './src/auth.js';
 import { feed, tonight, calibrate, groupPicks, groupWatchlist, groupTaste, groupServices, MOODS } from './src/recommend.js';
+import { upcoming, refreshWatchlists } from './src/upcoming.js';
 import { titleInfo } from './src/info.js';
 import { preview, commit } from './src/import.js';
 import { chat, chatEnabled, transcript } from './src/chat.js';
@@ -235,6 +236,7 @@ async function api(req, res, url) {
     return json(res, 200, await fresh(user));
   }
   if (route === 'GET /feed') return json(res, 200, await feed(user, { type: url.searchParams.get('type') || 'all', recent: url.searchParams.get('recent') === '1' }));
+  if (route === 'GET /upcoming') return json(res, 200, { results: await upcoming([user], { limit: 14 }) });
   if (route === 'POST /tonight') {
     const body = await readJson(req);
     const exclude = Array.isArray(body.exclude) ? body.exclude.filter((k) => /^(movie|tv):\d{1,10}$/.test(k)).slice(0, 60) : [];
@@ -310,7 +312,7 @@ server.listen(PORT, () => {
   startReceiving(enqueue).then((how) => { if (TG_TOKEN) console.log(`📨 Telegram-berichten: ${how}`); }).catch((err) => console.error('Telegram-berichten ontvangen lukt niet:', err.message));
   if (TG_TOKEN && process.env.TELEGRAM_MODE !== 'off') setCommands().catch((err) => console.error('commandomenu instellen mislukt:', err.message));
   // Bronnen voor "nieuw op je diensten" en "in de bioscoop" alvast ophalen, en elke drie uur verversen.
-  const warm = () => { refreshJustWatch(); cinemaProgramme().catch(() => {}); };
+  const warm = () => { refreshJustWatch(); cinemaProgramme().catch(() => {}); refreshWatchlists().catch((err) => console.error('watchlist bijwerken mislukt:', err.message)); };
   warm();
   setInterval(warm, 3 * 36e5).unref();
 });

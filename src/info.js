@@ -1,9 +1,10 @@
 // Alles over één titel voor het infoscherm op de website, en de links (trailer, IMDb) voor Telegram.
 import * as db from './db.js';
-import { titleDetails, normalize, runtimeOf } from './tmdb.js';
+import { titleDetails, normalize, runtimeOf, dutchRelease, isComing, englishOverview } from './tmdb.js';
 import { SERVICES, servicesFor } from './services.js';
 import { cinemaProgramme } from './cinema.js';
 import { nextShows } from './recommend.js';
+import { comingLine } from './upcoming.js';
 
 /** De beste trailer op YouTube: trailer vóór teaser, Nederlands vóór Engels, officieel vóór de rest. */
 function trailerOf(f) {
@@ -17,8 +18,10 @@ const names = (list) => [...new Set((list || []).map((p) => p.name))];
 export async function titleInfo(user, type, id) {
   const [f, programme] = await Promise.all([titleDetails(type, id), type === 'movie' ? Promise.race([cinemaProgramme().catch(() => []), new Promise((r) => setTimeout(r, 1500, []))]) : []]);
   const own = db.getServices(user), mine = servicesFor(f, own), crew = f.credits?.crew || [];
+  const dutch = dutchRelease(f), released = dutch || f.release_date || f.first_air_date || null, coming = isComing(type, released);
+  const overview = f.overview || await englishOverview(type, id).catch(() => '');
   const cinema = programme?.find((x) => x.id === id)?.cinemas;
-  return { ...normalize(f, type), backdrop: f.backdrop_path || null, original: f.original_title || f.original_name || null, tagline: f.tagline || '', genres: (f.genres || []).map((g) => g.name), runtime: runtimeOf(f),
+  return { ...normalize(f, type), overview, released, coming, when: coming ? comingLine(f.release_date, dutch) : null, backdrop: f.backdrop_path || null, original: f.original_title || f.original_name || null, tagline: f.tagline || '', genres: (f.genres || []).map((g) => g.name), runtime: runtimeOf(f),
     seasons: f.number_of_seasons || null, makers: (type === 'tv' ? names(f.created_by) : names(crew.filter((c) => c.job === 'Director'))).slice(0, 3), writers: type === 'movie' ? names(crew.filter((c) => ['Screenplay', 'Writer'].includes(c.job))).slice(0, 3) : [],
     cast: (f.credits?.cast || []).slice(0, 12).map((c) => ({ name: c.name, role: c.character || '', photo: c.profile_path || null })), trailer: trailerOf(f), imdb: imdbOf(f),
     services: mine, others: servicesFor(f, SERVICES.map((s) => s.key)).filter((k) => !mine.includes(k)), shows: cinema ? nextShows(cinema, { limit: 6 }) : [] };

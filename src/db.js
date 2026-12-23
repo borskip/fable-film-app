@@ -132,7 +132,12 @@ db.exec(`
   UPDATE users SET telegram_chat_id = NULL, telegram_name = NULL WHERE telegram_chat_id < 0;
   COMMIT;
 `);
-try { db.exec('ALTER TABLE watchlist ADD COLUMN asked_at INTEGER'); } catch { /* kolom bestaat al */ }
+// released: (Nederlandse) releasedatum. checked_at: wanneer we de gegevens voor het laatst ophaalden. awaited: was nog niet uit toen hij op de lijst stond.
+// announced: wat we al gemeld hebben (1 = draait in de bios, 2 = staat op een dienst).
+for (const col of ['asked_at INTEGER', 'released TEXT', 'checked_at INTEGER', 'awaited INTEGER NOT NULL DEFAULT 0', 'announced INTEGER NOT NULL DEFAULT 0']) {
+  try { db.exec(`ALTER TABLE watchlist ADD COLUMN ${col}`); } catch { /* kolom bestaat al */ }
+}
+try { db.exec('ALTER TABLE users ADD COLUMN last_ahead_at INTEGER'); } catch { /* kolom bestaat al */ }
 // Eenmalige verhuizing van het oude model (beoordelingen in "taste", gezien-vinkje op de watchlist) naar het archief.
 db.exec(`
   BEGIN IMMEDIATE;
@@ -200,8 +205,8 @@ function merge(from, to) {
     SELECT ?, type, id, title, year, poster, rating, score, seen_at, source FROM archive WHERE user_id = ?`).run(to, from).changes);
   q(`UPDATE archive SET score = (SELECT f.score FROM archive f WHERE f.user_id = ? AND f.type = archive.type AND f.id = archive.id)
     WHERE user_id = ? AND score IS NULL AND EXISTS (SELECT 1 FROM archive f WHERE f.user_id = ? AND f.type = archive.type AND f.id = archive.id)`).run(from, to, from);
-  merged += Number(q(`INSERT OR IGNORE INTO watchlist (user_id, type, id, title, year, poster, rating, added_at, asked_at)
-    SELECT ?, type, id, title, year, poster, rating, added_at, asked_at FROM watchlist w WHERE user_id = ?
+  merged += Number(q(`INSERT OR IGNORE INTO watchlist (user_id, type, id, title, year, poster, rating, added_at, asked_at, released, checked_at, awaited, announced)
+    SELECT ?, type, id, title, year, poster, rating, added_at, asked_at, released, checked_at, awaited, announced FROM watchlist w WHERE user_id = ?
       AND NOT EXISTS (SELECT 1 FROM archive a WHERE a.user_id = ? AND a.type = w.type AND a.id = w.id)`).run(to, from, to).changes);
   q(`DELETE FROM watchlist WHERE user_id = ? AND EXISTS (SELECT 1 FROM archive a WHERE a.user_id = ? AND a.type = watchlist.type AND a.id = watchlist.id)`).run(to, to);
   q(`INSERT OR IGNORE INTO taste (user_id, type, id, title, year, poster, score, rated_at, kind)
@@ -294,18 +299,31 @@ export function saveRound({ id, chatId, messageId, status, ...data }) {
 export const roundsToAsk = (now = Date.now()) => q("SELECT * FROM rounds WHERE status = 'done' AND updated_at BETWEEN ? AND ? ORDER BY id").all(now - 3 * 864e5, now - 14 * 36e5).map(roundOf);
 
 // --- watchlist (nog te zien) ---
+const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Amsterdam' });
+/** `coming`: nog niet uit (datum in de toekomst, of nog helemaal geen datum bekend). */
 export const getWatchlist = (userId) =>
-  q('SELECT type, id, title, year, poster, rating, added_at FROM watchlist WHERE user_id = ? ORDER BY added_at DESC, rowid DESC').all(userId);
+  q('SELECT type, id, title, year, poster, rating, added_at, released, checked_at FROM watchlist WHERE user_id = ? ORDER BY added_at DESC, rowid DESC').all(userId)
+    .map(({ checked_at: checked, ...m }) => ({ ...m, coming: m.type === 'movie' && (m.released ? m.released > today() : !!checked) }));
+/** Wat bijgewerkt moet worden: nooit gecontroleerd, of (bijna) nieuw en dus nog niet compleet: poster, datum en cijfer komen vaak pas later. */
+export const staleWatchlist = (limit = 60) => q(`SELECT DISTINCT type, id FROM watchlist WHERE checked_at IS NULL
+  OR (checked_at < ? AND (poster IS NULL OR released IS NULL OR released > ?)) LIMIT ?`).all(Date.now() - 20 * 36e5, new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10), limit);
+export const updateWatchlist = (m) => q(`UPDATE watchlist SET title = ?, year = ?, poster = COALESCE(?, poster), rating = ?, released = ?, checked_at = ?, awaited = MAX(awaited, ?) WHERE type = ? AND id = ?`)
+  .run(m.title, m.year ?? null, m.poster ?? null, m.rating ?? null, m.released ?? null, Date.now(), m.coming ? 1 : 0, m.type, m.id);
+/** Films waar iemand op wacht en waarvan nog niet alles gemeld is. */
+export const awaitedBy = (userId) => q("SELECT type, id, title, year, poster, rating, announced FROM watchlist WHERE user_id = ? AND awaited = 1 AND announced < 3 AND type = 'movie'").all(userId);
+export const markAnnounced = (userId, id, bit) => q("UPDATE watchlist SET announced = announced | ? WHERE user_id = ? AND type = 'movie' AND id = ?").run(bit, userId, id);
+export const touchAhead = (userId) => q('UPDATE users SET last_ahead_at = ? WHERE id = ?').run(Date.now(), userId);
 export const inWatchlist = (userId, type, id) =>
   !!q('SELECT 1 FROM watchlist WHERE user_id = ? AND type = ? AND id = ?').get(userId, type, id);
 /** Oudste watchlist-titel die al minstens `days` dagen op de lijst staat en waarover we nog niet gevraagd hebben of je hem gezien hebt. */
 export const nextToAsk = (userId, days = 7) =>
-  q('SELECT * FROM watchlist WHERE user_id = ? AND asked_at IS NULL AND added_at < ? ORDER BY added_at LIMIT 1').get(userId, Date.now() - days * 864e5);
+  q(`SELECT * FROM watchlist WHERE user_id = ? AND asked_at IS NULL AND added_at < ?
+    AND (checked_at IS NULL OR type = 'tv' OR released <= ?) ORDER BY added_at LIMIT 1`).get(userId, Date.now() - days * 864e5, new Date(Date.now() - days * 864e5).toISOString().slice(0, 10)); // niet vragen naar iets dat nog niet (of net) uit is
 export const markAsked = (userId, type, id) => q('UPDATE watchlist SET asked_at = ? WHERE user_id = ? AND type = ? AND id = ?').run(Date.now(), userId, type, id);
 /** Zet een titel op de watchlist. Geeft false als hij er al op stond. Staat hij in het archief, dan blijft hij daar ook staan. */
 export const addItem = (userId, m) =>
-  q(`INSERT OR IGNORE INTO watchlist (user_id, type, id, title, year, poster, rating, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(userId, m.type, m.id, m.title, m.year ?? null, m.poster ?? null, m.rating ?? null, Date.now()).changes > 0;
+  q(`INSERT OR IGNORE INTO watchlist (user_id, type, id, title, year, poster, rating, added_at, released, checked_at, awaited) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(userId, m.type, m.id, m.title, m.year ?? null, m.poster ?? null, m.rating ?? null, Date.now(), m.released ?? null, m.released === undefined ? null : Date.now(), m.coming ? 1 : 0).changes > 0;
 export const removeItem = (userId, type, id) =>
   q('DELETE FROM watchlist WHERE user_id = ? AND type = ? AND id = ?').run(userId, type, id).changes > 0;
 

@@ -9,13 +9,15 @@ import { groupChat, chatEnabled } from './chat.js';
 import { isMember } from './auth.js';
 import { serviceName } from './services.js';
 import { withLinks } from './info.js';
-import { tg, send, sendView, sendPlain, editView, whileTyping, typing, esc, cut, icon, label, joinNames, facts, showsOf, bookButtons, infoUrl, infoRow, posterPreview, SCORES, VERDICT_ICON, NOTIFY_LABEL, botUsername, ignoreUnchanged } from './telegram.js';
+import { upcoming } from './upcoming.js';
+import { tg, send, sendView, sendPlain, editView, whileTyping, typing, esc, cut, icon, label, joinNames, facts, showsOf, bookButtons, infoUrl, infoRow, posterPreview, comingShort, SCORES, VERDICT_ICON, NOTIFY_LABEL, botUsername, ignoreUnchanged } from './telegram.js';
 
 export const GROUP_COMMANDS = [
   ['samen', 'Samen kiezen: wie kijkt er mee en waar hebben jullie zin in?'],
   ['stem', 'Stemmen over eigen titels: /stem Dune, Heat, Paddington'],
   ['tips', 'Nieuw en iets voor jullie allemaal'],
   ['bios', 'Wat er draait dat bij jullie past'],
+  ['binnenkort', 'Films om samen naar uit te kijken'],
   ['watchlist', 'Wat jullie allemaal nog willen zien'],
   ['gezien', 'Samen iets gezien? /gezien Titel'],
   ['wanneer', 'Peilen welke avond iedereen kan'],
@@ -28,6 +30,7 @@ const help = async () => `🍿 <b>Samen kijken</b>
 /samen – ik zoek titels die bij jullie allemaal passen en die niemand al zag; daarna stemmen jullie
 /stem Dune, Heat, Paddington – stemmen over eigen titels (zonder titels: over jullie watchlists)
 /tips en /bios – nieuw op jullie diensten of in de bioscoop, voor iedereen
+/binnenkort – films om samen naar uit te kijken
 /watchlist – wat jullie willen zien, en wie
 /gezien Titel – iedereen tikt zijn eigen oordeel
 /wanneer – peilen welke avond iedereen kan
@@ -129,8 +132,8 @@ async function watchlistView(users) {
   if (!all.length) return { text: '📋 Jullie watchlists zijn nog leeg. Zet iets op je lijst met ➕ onder een tip, of zoek met <code>/zoek Titel</code>.' };
   const who = (ids) => names(users.filter((u) => ids.includes(u.id)));
   const items = await withLinks(all.slice(0, 20));
-  const open = items.filter((m) => !m.seen.length);
-  const line = (m) => `${icon(m.type)} <b>${link(m)}</b> – ${who(m.wants)}${m.seen.length ? ` <i>(al gezien: ${who(m.seen)})</i>` : ''}`;
+  const open = items.filter((m) => !m.seen.length && !m.coming);
+  const line = (m) => `${icon(m.type)} <b>${link(m)}</b> – ${who(m.wants)}${esc(comingShort(m))}${m.seen.length ? ` <i>(al gezien: ${who(m.seen)})</i>` : ''}`;
   const both = open.filter((m) => m.wants.length > 1), one = items.filter((m) => !both.includes(m));
   return { text: `📋 <b>Jullie watchlists</b> (${all.length})${both.length ? `\n\n<b>Willen jullie allebei of allemaal</b>\n${both.map(line).join('\n')}` : ''}${one.length ? `\n\n<b>${both.length ? 'Ook op een lijst' : 'Op een lijst'}</b>\n${one.map(line).join('\n')}` : ''}${all.length > items.length ? `\n…en nog ${all.length - items.length}.` : ''}`,
     ...J(open.length > 1 ? [[{ text: `🗳 Stem over de bovenste ${Math.min(open.length, 4)}`, callback_data: 'G:0:w' }]] : []) };
@@ -271,7 +274,7 @@ async function findAndShow(ctx, query, { seen = false } = {}) {
 }
 async function voteOwn(ctx, text) {
   if (!text) {
-    const top = groupWatchlist(ctx.users).filter((m) => !m.seen.length).slice(0, 4);
+    const top = groupWatchlist(ctx.users).filter((m) => !m.seen.length && !m.coming).slice(0, 4);
     if (top.length < 2) return send(ctx.chat, 'Noem titels, met komma’s ertussen: <code>/stem Dune, Heat, Paddington</code>. Staan er genoeg titels op jullie watchlists, dan kan het ook zonder.');
     return startVote(ctx.chat, top);
   }
@@ -337,6 +340,12 @@ export async function onGroupMessage(msg) {
       return results.length ? sendView(chat.id, tipsView(ctx.users, await withLinks(results), title))
         : send(chat.id, '🤔 Ik vind nu niets nieuws dat bij iedereen past en dat niemand al zag. Probeer /samen: daar kijk ik ook naar ouder werk en jullie watchlists.');
     }
+    case 'binnenkort': case 'verwacht': {
+      const results = await whileTyping(chat.id, () => upcoming(ctx.users, { limit: 6 }));
+      if (!results.length) return send(chat.id, '🔭 Ik zie nog niets aankomen dat bij jullie samen past.');
+      const { text, reply_markup: markup } = tipsView(ctx.users, await withLinks(results), '🔭 <b>Om samen naar uit te kijken</b>');
+      return sendView(chat.id, { text, reply_markup: { inline_keyboard: markup.inline_keyboard.filter((r) => r[0].callback_data !== 'G:0:v').map((r) => [r[0]]) } }); // nog niet uit: geen "gezien" en geen stemming
+    }
     case 'watchlist': case 'lijst': return sendView(chat.id, await watchlistView(ctx.users));
     case 'gezien': return arg ? findAndShow(ctx, arg.trim(), { seen: true }) : send(chat.id, 'Wat hebben jullie gezien? <code>/gezien Titel</code>');
     case 'zoek': return arg ? findAndShow(ctx, arg.trim()) : send(chat.id, 'Gebruik: <code>/zoek Titel</code>');
@@ -378,7 +387,7 @@ export async function onGroupCallback(cb, answer) {
     }
     if (a2 === 'j') { await answer(`Leuk, ${db.nameOf(user)}! Je doet mee.`); return editView(chat.id, messageId, await welcomeView(ctx)); }
     if (a2 === 'w') {
-      const top = groupWatchlist(users).filter((m) => !m.seen.length).slice(0, 4);
+      const top = groupWatchlist(users).filter((m) => !m.seen.length && !m.coming).slice(0, 4);
       if (top.length < 2) return answer('Er staan niet genoeg titels meer op jullie lijsten.');
       await answer(); return startVote(chat.id, top);
     }

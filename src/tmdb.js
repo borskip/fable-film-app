@@ -42,6 +42,12 @@ async function tmdb(path, params, ttl, { stale = false } = {}) {
   return job;
 }
 
+const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Amsterdam' });
+/** Een film zonder datum, of met een datum in de toekomst, is nog niet uit. */
+export const isComing = (type, date) => type === 'movie' && (!date || date > today());
+/** Eerste Nederlandse releasedatum (JJJJ-MM-DD) uit release_dates, zonder festivalpremières; null als die nog niet bekend is. */
+export const dutchRelease = (f) => (f?.release_dates?.results || []).find((x) => x.iso_3166_1 === 'NL')?.release_dates?.filter((x) => x.type >= 2).map((x) => x.release_date.slice(0, 10)).sort()[0] || null;
+
 export const normalize = (r, type = r.media_type) => ({
   type,
   id: r.id,
@@ -52,6 +58,8 @@ export const normalize = (r, type = r.media_type) => ({
   overview: r.overview || '',
   genres: r.genre_ids || (r.genres || []).map((g) => g.id),
   votes: r.vote_count ?? null,
+  released: r.release_date || r.first_air_date || null,
+  coming: isComing(type, r.release_date),
 });
 const list = (data) => (data.results || []).filter((r) => r.media_type === 'movie' || r.media_type === 'tv').map((r) => normalize(r));
 const cleanQuery = (query) => query.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -68,7 +76,11 @@ export const details = async (type, id) => normalize(await tmdb(`/${type}/${id}`
 export const full = (type, id, opts) =>
   tmdb(`/${type}/${id}`, { append_to_response: 'credits,keywords,recommendations,watch/providers' }, 72 * HOUR, opts);
 /** Voor het infoscherm: ook trailers en het IMDb-nummer (los van `full`, dat voor honderden titels tegelijk wordt opgehaald). */
-export const titleDetails = (type, id) => tmdb(`/${type}/${id}`, { append_to_response: 'credits,videos,external_ids,watch/providers', include_video_language: 'nl,en' }, 72 * HOUR);
+export const titleDetails = (type, id) => tmdb(`/${type}/${id}`, { append_to_response: `credits,videos,external_ids,watch/providers${type === 'movie' ? ',release_dates' : ''}`, include_video_language: 'nl,en' }, 72 * HOUR);
+/** Voor films die nog moeten komen: hun gegevens veranderen nog, dus elke dag vers. */
+export const comingDetails = (id) => tmdb(`/movie/${id}`, { append_to_response: 'credits,keywords,release_dates' }, 24 * HOUR);
+/** Engelse beschrijving, voor titels die nog geen Nederlandse hebben. */
+export const englishOverview = async (type, id) => (await tmdb(`/${type}/${id}`, { language: 'en-US' }, 72 * HOUR)).overview || '';
 export const collection = (id) => tmdb(`/collection/${id}`, {}, 7 * 24 * HOUR);
 export const discover = (type, params) => tmdb(`/discover/${type}`, params, 12 * HOUR);
 /** Genre-id → naam, voor films en series samen. */

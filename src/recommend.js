@@ -19,18 +19,18 @@ const TV2MOVIE = { 10759: [28, 12], 10765: [878, 14], 10768: [10752] };
 const MOVIE2TV = { 28: 10759, 12: 10759, 878: 10765, 14: 10765, 10752: 10768 };
 const SHARED = new Set([16, 35, 80, 99, 18, 10751, 9648, 37]);
 const ALL_GENRES = [28, 12, 16, 35, 80, 99, 18, 10751, 14, 36, 27, 10402, 9648, 10749, 878, 53, 10752, 37];
-const canon = (ids) => [...new Set((ids || []).flatMap((g) => TV2MOVIE[g] || [g]))];
+export const canon = (ids) => [...new Set((ids || []).flatMap((g) => TV2MOVIE[g] || [g]))];
 const tvGenre = (g) => (SHARED.has(g) ? g : MOVIE2TV[g]);
 
 const SIGNAL = { 2: 2, 1: 1, 0: -0.2, [-1]: -1.5 }; // 0 = oké: gezien, maar het raakte je niet
 const SEEN_ONLY = 0.4, HIDDEN = -0.6;                    // gezien zonder oordeel / "niet mijn smaak" ("geen zin in" telt niet mee)
 const PRIOR = { g: 3, k: 2.5, p: 1.5, d: 5, l: 5 };      // hoeveel voorbeelden nodig zijn voor een voorkeur zwaar telt
-const keywordsOf = (f) => f?.keywords?.keywords || f?.keywords?.results || [];
+export const keywordsOf = (f) => f?.keywords?.keywords || f?.keywords?.results || [];
 const decadeOf = (year) => (year ? Math.floor(Number(year) / 10) * 10 : null);
 const dayNumber = () => Math.floor(Date.now() / 864e5);
 const isoDaysAgo = (days) => new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
 
-async function mapPool(items, size, fn) {
+export async function mapPool(items, size, fn) {
   const out = new Array(items.length);
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(size, items.length) }, async () => {
@@ -205,6 +205,7 @@ async function buildPool(user, { services = null, extra = [] } = {}) {
     const season = c.season && seasonAired && seasonAired >= isoDaysAgo(RECENT_DAYS) ? c.season : null;
     if (c.seenBefore && !season) return; // al gezien en niets echt nieuws aan
     const released = m.type === 'movie' ? f.release_date || null : seasonAired && season ? seasonAired : f.last_episode_to_air?.air_date || f.first_air_date || null;
+    if (m.coming && !c.cinema && !c.freshOn) return; // nog niet uit: die staan apart, zie upcoming.js
     const coll = m.type === 'movie' ? f.belongs_to_collection?.id || null : null;
     const sequel = coll ? sequelCheck(m.id, collParts.get(coll), p.seenMovies) : { adjust: 0, reason: null };
     const seasonReason = season && c.seenBefore ? `Nieuw seizoen van een serie die je ${c.seenBefore.score === 2 ? 'geweldig' : 'leuk'} vond` : null;
@@ -237,7 +238,7 @@ async function buildPool(user, { services = null, extra = [] } = {}) {
     themes: p.top('k', { min: 0.2, minN: 3, limit: 14 }).filter((x) => rare(x.id) >= 0.6).slice(0, 6).map((x) => x.name),
     decades: p.top('d', { min: 0.2, minN: 2, limit: 2 }).map((x) => x.name),
   };
-  return { items, profile, selected, freshSource: freshList ? 'justwatch' : 'tmdb' };
+  return { items, profile, selected, freshSource: freshList ? 'justwatch' : 'tmdb', taste: p, names };
 }
 
 // De pool is duur om te bouwen en verandert alleen als je archief, watchlist of diensten veranderen.
@@ -295,7 +296,7 @@ const fitsTaste = (profile, strict = false) => (c) => c.followUp ? true
 const isFresh = (c) => c.tags.has('fresh') && c.available;
 const isCinema = (c) => !!c.cinema;
 /** Draait de komende week (voorstellingen met tijd, of dagen waarop hij draait). */
-const nowPlaying = (c) => isCinema(c) && (nextShows(c.cinema, { limit: 1 }).length > 0 || c.cinema.some((x) => (x.days || []).some((d) => d > ymd(Date.now())))); // vandaag telt alleen met een voorstelling die nog moet komen
+export const nowPlaying = (c) => isCinema(c) && (nextShows(c.cinema, { limit: 1 }).length > 0 || c.cinema.some((x) => (x.days || []).some((d) => d > ymd(Date.now())))); // vandaag telt alleen met een voorstelling die nog moet komen
 
 /** De feed voor de website: nieuw op je diensten en in de bioscoop, op je smaak. Geeft { sections, profile }. */
 export async function feed(user, { type = 'all', recent = false } = {}) {
@@ -306,8 +307,8 @@ export async function feed(user, { type = 'all', recent = false } = {}) {
   const sections = [];
   const push = (id, title, subtitle, picked, min = 1) => { if (picked.length >= min) sections.push({ key: id, title, subtitle, items: picked.map(withWhen) }); };
 
-  push('watchlist', 'Van je watchlist, nu te zien', 'Stond al op je lijst en staat op een van je diensten.',
-    pick(list.filter((c) => c.onList && c.services.length), 12, used, { perGenre: 12, perSeed: 12 }));
+  push('watchlist', 'Van je watchlist, nu te zien', 'Stond al op je lijst en staat op een van je diensten of draait in de bios.',
+    pick(list.filter((c) => c.onList && (c.services.length || nowPlaying(c))), 12, used, { perGenre: 12, perSeed: 12 }));
   const fresh = list.filter((c) => isFresh(c) && !c.onList && fits(c));
   push('fresh', selected.length ? 'Nieuw op je diensten' : 'Nieuw op streamingdiensten',
     `De afgelopen ${FRESH_DAYS} dagen erbij gekomen${freshSource === 'tmdb' ? ' (JustWatch was niet bereikbaar: dit zijn nieuwe releases)' : ''}, alleen wat bij je smaak past.`,
@@ -528,3 +529,5 @@ export function groupTaste(users) {
   return { shared: shared.length, pairs, loved: shared.filter((x) => low(x) >= 1).sort((a, b) => sum(b) - sum(a) || b.votes.length - a.votes.length).slice(0, 8),
     split: shared.filter((x) => high(x) - low(x) >= 2).sort((a, b) => (high(b) - low(b)) - (high(a) - low(a))).slice(0, 5) };
 }
+/** Het smaakprofiel zelf (voor upcoming.js), uit dezelfde bewaarde pool als de tips. */
+export const tasteOf = async (user) => { const { taste, names, profile } = await pool(user); return { p: taste, names, profile }; };

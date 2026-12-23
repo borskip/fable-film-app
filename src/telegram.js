@@ -55,6 +55,8 @@ export function posterPreview(m) {
   return url ? { link_preview_options: { url, show_above_text: true } } : {};
 }
 
+/** "📅 17 jul 2027" achter een titel die nog moet komen. */
+export const comingShort = (m) => (m.coming ? ` · 🔭 ${m.released ? new Date(`${m.released}T12:00:00Z`).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short', year: 'numeric' }) : 'datum onbekend'}` : '');
 // --- versturen ---
 // Met link_preview_options (poster boven een kaart) geen disable_web_page_preview meesturen: die twee bijten elkaar.
 export const send = (chatId, text, extra = {}) =>

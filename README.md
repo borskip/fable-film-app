@@ -64,6 +64,7 @@ Tips gaan standaard alleen over wat **nieuw** is, en alleen over wat bij je smaa
 - **Nieuw op je diensten**: titels (en nieuwe seizoenen) die de afgelopen 30 dagen op je eigen diensten zijn gekomen. De datum waarop iets erbij kwam komt van JustWatch; TMDb kent die niet. Een nieuw seizoen van een serie die je goed vond komt ook langs, ook al staat de serie in je archief.
 - **In de bioscoop**: wat er de komende week draait bij Pathé Nijmegen, Vue Nijmegen en LUX, met speeltijden en boekingslink.
 - **Wat kijk ik vanavond?** Kies een stemming: drie titels die deze maand nieuw zijn op je diensten of op je watchlist staan. Met 🎟 *Naar de bios* krijg je wat er vandaag draait.
+- **🔭 Om naar uit te kijken** (onderaan *Voor jou*, `/binnenkort` in Telegram, of gewoon ernaar vragen): films die nog in de bios moeten komen, tot anderhalf jaar vooruit: vervolgen op wat je goed vond, nieuw werk van je makers en acteurs, en wat bij je smaak past. Ze staan los van de gewone tips. Zet je er een op je watchlist, dan worden poster en datum dagelijks aangevuld, en meldt de bot het als hij in de bios draait en later op een van je diensten staat. Uit zichzelf noemt de bot er hooguit één per vier weken.
 - **Smaak afstemmen** laat bekende titels zien om snel te beoordelen.
 - Ouder werk en klassiekers tipt de chat alleen als je daar zelf om vraagt.
 - Standaard staan Netflix, Prime Video, Disney+, HBO Max en NPO aan; per gebruiker aan te passen.
@@ -148,6 +149,7 @@ Start de echte server met een aparte database en speelt web-, bot-, chat- en gro
 | `src/telegram.js` | Versturen naar en ontvangen van Telegram (webhook of zelf ophalen) |
 | `src/auth.js` | Toegangscode en inloggen via Telegram |
 | `src/chat.js` | Gesprek met het taalmodel en de tools die het mag gebruiken |
+| `src/upcoming.js` | Films die nog moeten komen: kiezen, bijhouden en melden |
 | `src/info.js` | Infoscherm (trailer, cast, makers) en links naar IMDb |
 | `src/claude.js` | Vertaling naar de API van Claude |
 | `src/notify.js` | Planner voor tips uit zichzelf |
