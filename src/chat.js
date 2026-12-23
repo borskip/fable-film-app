@@ -190,26 +190,33 @@ function contextLine(user, via = 'telegram', group = null) {
 export const chatEnabled = LLM.enabled;
 
 class LlmError extends Error { constructor(status, message) { super(message); this.status = status; } }
+// Nooit eindeloos wachten: zo lang mag één verzoek aan het taalmodel, één tool en een hele beurt hooguit duren.
+const MAX = { request: Number(process.env.LLM_TIMEOUT_MS) || 30e3, tool: Number(process.env.CHAT_TOOL_MS) || 40e3, turn: Number(process.env.CHAT_TURN_MS) || 90e3 };
+/** Wacht hooguit `ms` op `job`; het werk zelf loopt op de achtergrond door (en vult dan bijvoorbeeld de cache). */
+function within(ms, job) {
+  let timer;
+  return Promise.race([job, new Promise((_, no) => { timer = setTimeout(() => no(new Error('dit duurde te lang; probeer het over een minuut opnieuw')), Math.max(0, ms)); })]).finally(() => clearTimeout(timer));
+}
 const pause = (attempt) => new Promise((r) => setTimeout(r, (attempt + 1) * (Number(process.env.LLM_RETRY_MS) || 2500)));
 const temporary = (err) => err.status === 429 || err.status >= 500 || err.name === 'TimeoutError' || err instanceof TypeError; // TypeError: fetch kon geen verbinding maken
 /**
  * Vraagt het eerste taalmodel; bereikt dat zijn limiet of geeft het geen antwoord, dan springt de volgende aanbieder in.
  * Lukt het bij niemand door drukte of een storing, dan na een korte pauze nog twee keer; daarna geeft het de (eerste) fout door.
  */
-async function complete(messages, tools) {
+async function complete(messages, tools, until = Date.now() + MAX.turn) {
   const skip = new Set();
   for (let attempt = 0; ; attempt++) {
     let first = null;
     for (const llm of LLM.chain) {
       if (skip.has(llm)) continue;
-      try { return { ...await completeOnce(llm, messages, tools), llm }; } catch (err) {
+      try { return { ...await completeOnce(llm, messages, tools, until), llm }; } catch (err) {
         first ??= err;
         err.llm = llm;
         if (!temporary(err)) skip.add(llm); // verkeerde sleutel of onbekend model: opnieuw proberen heeft geen zin
         if (LLM.chain.length > 1) console.error(`${llm.provider} (${llm.model}) antwoordt niet:`, err.status || '', err.message);
       }
     }
-    if (attempt >= 2 || skip.size === LLM.chain.length) throw first;
+    if (attempt >= 2 || skip.size === LLM.chain.length || Date.now() + 5000 > until) throw first;
     await pause(attempt);
   }
 }
@@ -222,12 +229,14 @@ function portable(messages, llm) {
     return m.role === 'tool' ? { role: 'user', content: `[antwoord van de app op ${names.get(m.tool_call_id) || 'een tool'}: ${m.content}]` } : m;
   });
 }
-async function completeOnce(llm, messages, tools) {
+async function completeOnce(llm, messages, tools, until) {
+  const left = until - Date.now();
+  if (left < 500) throw new LlmError(504, 'geen tijd meer voor deze beurt');
   const res = await fetch(`${llm.baseUrl}/chat/completions`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${llm.apiKey}` },
     body: JSON.stringify({ model: llm.model, messages: portable(messages, llm), temperature: 0.4, ...(tools.length ? { tool_choice: 'auto', tools: tools.map(({ name, description, parameters }) => ({ type: 'function', function: { name, description, ...(Object.keys(parameters.properties).length ? { parameters } : {}) } })) } : {}) }),
-    signal: AbortSignal.timeout(60e3),
+    signal: AbortSignal.timeout(Math.min(MAX.request, left)),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new LlmError(res.status, data?.error?.message || (Array.isArray(data) && data[0]?.error?.message) || `status ${res.status}`);
@@ -274,9 +283,10 @@ async function turn(user, text, hooks, { via, group = null }) {
   const said = group ? `${db.nameOf(user)}: ${text}` : text;
   const messages = [{ role: 'system', content: group ? `${SYSTEM}\n\n${GROUP}` : SYSTEM }, ...history.map(({ role, content }) => ({ role, content })), { role: 'user', content: `${contextLine(user, via, group)}\n\n${said}` }];
   let reply = '';
+  const started = Date.now(), until = started + MAX.turn;
   try {
     for (let round = 0; round < 10; round++) {
-      const message = await complete(messages, tools);
+      const message = await complete(messages, tools, until);
       const calls = message.tool_calls || [];
       messages.push({ role: 'assistant', content: message.content ?? null, ...(calls.length ? { tool_calls: calls, llm: message.llm } : {}) });
       if (!calls.length) { reply = clean(message.content); break; }
@@ -284,7 +294,7 @@ async function turn(user, text, hooks, { via, group = null }) {
         const tool = tools.find((t) => t.name === call.function?.name);
         let input = {}, content;
         try { input = JSON.parse(call.function?.arguments || '{}') || {}; } catch { content = JSON.stringify({ error: 'De argumenten waren geen geldige JSON. Probeer het opnieuw.' }); }
-        content ??= tool ? await tool.run(input) : JSON.stringify({ error: `Onbekende tool: ${call.function?.name}` });
+        content ??= tool ? await within(Math.min(MAX.tool, until - Date.now()), tool.run(input)).catch((err) => { console.error(`tool ${tool.name}:`, err.message); return JSON.stringify({ error: `Mislukt: ${err.message}` }); }) : JSON.stringify({ error: `Onbekende tool: ${call.function?.name}` });
         messages.push({ role: 'tool', tool_call_id: call.id, content });
       }
     }
@@ -295,8 +305,9 @@ async function turn(user, text, hooks, { via, group = null }) {
     if (err.status === 401 || err.status === 403 || (err.status === 400 && /api.?key|auth/i.test(err.message))) return `⚠️ De sleutel voor ${llm.provider} wordt niet geaccepteerd. Controleer hem in .env.local.`;
     if (err.status === 429) return '⚠️ De gratis limiet van het taalmodel is even bereikt. Probeer het over een minuutje opnieuw, of gebruik /vanavond en /tips: die werken altijd.';
     if (err.status === 404 || err.status === 400) return `⚠️ Het model "${llm.model}" werkt niet (meer) bij ${llm.provider}. Zet een ander model in LLM_MODEL in .env.local. Intussen werken /vanavond en /tips gewoon.`;
-    return '⚠️ Het taalmodel geeft nu geen antwoord. Probeer het zo nog eens, of gebruik /vanavond en /tips.';
+    return '⚠️ Het taalmodel geeft nu geen antwoord of doet er te lang over. Probeer het zo nog eens, of gebruik /vanavond en /tips.';
   }
+  if (Date.now() - started > 15e3) console.log(`trage chatbeurt: ${Math.round((Date.now() - started) / 1000)} s`);
   if (!reply) reply = touched.size ? 'Gedaan.' : 'Daar kwam ik niet uit. Kun je het anders vragen?';
   // Alleen tekst bewaren; de titels van deze beurt gaan als notitie mee, zodat "zet die tweede erop" de volgende keer nog werkt.
   const refs = [...touched].slice(-14).map(([k, title]) => `${title} (${k})`).join('; ');

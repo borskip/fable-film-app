@@ -10,7 +10,7 @@ const DB = 'data/e2e-group.db', OLD = 'data/e2e-old.db', PORT = 3988, SECRET = '
 mkdirSync('data', { recursive: true });
 const wipe = () => { for (const f of [DB, OLD]) for (const x of ['', '-wal', '-shm']) rmSync(f + x, { force: true }); };
 wipe();
-const env = { ...process.env, ...apiEnv, PORT, DATABASE_PATH: DB, ACCESS_CODE: 'popcorn-3', PUBLIC_URL: 'https://film.example', TELEGRAM_MODE: 'polling', TELEGRAM_WEBHOOK_SECRET: SECRET, GROQ_API_KEY: '' };
+const env = { ...process.env, ...apiEnv, PORT, DATABASE_PATH: DB, ACCESS_CODE: 'popcorn-3', PUBLIC_URL: 'https://film.example', TELEGRAM_MODE: 'polling', TELEGRAM_WEBHOOK_SECRET: SECRET, GROQ_API_KEY: '', CHAT_WAIT_MS: '150', LLM_TIMEOUT_MS: '600', CHAT_TURN_MS: '1500' };
 const server = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server.js'], { env, stdio: ['ignore', 'inherit', 'inherit'] });
 for (let i = 0; !await fetch(base).then((r) => r.ok, () => false); i++) { if (i > 50) throw new Error('server startte niet'); await new Promise((r) => setTimeout(r, 100)); }
 
@@ -247,6 +247,23 @@ try {
     sent.length = 0;
     assert.equal((await web('POST', `/groups/${id}/vote`, { titles: picks.slice(0, 2) })).status, 200);
     assert.equal(last('sendMessage').chat_id, GROUP); assert.match(last('sendMessage').text, /Wat gaan we kijken/);
+  });
+
+  await step('webchat: een traag antwoord komt alsnog, een taalmodel dat zwijgt laat niemand eindeloos wachten', async () => {
+    const web = browser(), other = browser();
+    for (const b of [web, other]) await b('POST', '/login', { code: 'popcorn-3' });
+    ai.script = [aiText('Daar ben ik.')]; ai.slow = 350; aiHits.length = 0;
+    assert.deepEqual((await web('POST', '/chat', { text: 'hoi', id: 'traag-0001' })).data, { pending: true });
+    await web('POST', '/chat', { text: 'hoi', id: 'traag-0001' });
+    let r; for (let i = 0; i < 10 && !r?.reply; i++) r = (await web('GET', '/chat/traag-0001')).data;
+    assert.equal(r.reply, 'Daar ben ik.'); assert.equal(aiHits.length, 1, 'zelfde id: niet dubbel verstuurd');
+    assert.equal((await other('GET', '/chat/traag-0001')).status, 404, 'een ander kan het antwoord niet ophalen');
+    ai.slow = 5000; r = null;
+    const t = Date.now(); await web('POST', '/chat', { text: 'hallo?', id: 'stil-00001' });
+    for (let i = 0; i < 40 && !r?.reply; i++) r = (await web('GET', '/chat/stil-00001')).data;
+    assert.match(r.reply, /geen antwoord of doet er te lang over/); assert.ok(Date.now() - t < 4000, `duurde ${Date.now() - t} ms`);
+    ai.slow = 0; ai.script = [aiText('Weer wakker.')];
+    assert.equal((await web('POST', '/chat', { text: 'en nu?' })).data.reply, 'Weer wakker.', 'de rij zit niet vast');
   });
 
   await step('uit zichzelf: groepstips één keer, en de dag erna "hoe was hij?"', async () => {

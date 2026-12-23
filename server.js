@@ -99,6 +99,24 @@ function enqueue(update) {
   return job;
 }
 
+// Chatten op de website: een antwoord kan langer duren dan een verbinding openblijft (zeker op een telefoon).
+// Daarom loopt de beurt los van het verzoek; de website haalt het antwoord op met de id die hij zelf meegaf.
+const chatJobs = new Map(), CHAT_WAIT = Number(process.env.CHAT_WAIT_MS) || 15e3;
+function startChat(user, id, text) {
+  const cards = [], job = { result: null };
+  job.promise = chat(user, text, { showCards: async (c) => { cards.push(...c); } }, { via: 'web' })
+    .catch((err) => { console.error('webchat:', err.message); return '⚠️ Er ging iets mis. Probeer het opnieuw.'; })
+    .then((reply) => { job.result = { reply, cards: cards.map(({ genres, votes, ...m }) => m) }; });
+  chatJobs.set(id, job);
+  if (chatJobs.size > 100) chatJobs.delete(chatJobs.keys().next().value);
+  return job;
+}
+/** Even wachten op het antwoord; is het er nog niet, dan vraagt de website het zo opnieuw. */
+async function chatResult(job) {
+  if (!job.result) await Promise.race([job.promise, new Promise((r) => setTimeout(r, CHAT_WAIT))]);
+  return job.result || { pending: true };
+}
+
 async function api(req, res, url) {
   const path = url.pathname.slice(4);
   const route = `${req.method} ${path}`;
@@ -235,11 +253,16 @@ async function api(req, res, url) {
   if (route === 'GET /chat') return json(res, 200, { enabled: chatEnabled, messages: transcript(user) });
   if (route === 'POST /chat') {
     if (!chatEnabled) throw new HttpError(503, 'Chatten kan pas met een sleutel voor een taalmodel in .env.local.');
-    const { text } = await readJson(req);
+    const { text, id } = await readJson(req);
     if (typeof text !== 'string' || !text.trim()) throw new HttpError(400, 'Typ eerst een bericht');
-    const cards = [];
-    const reply = await chat(user, text.trim().slice(0, 2000), { showCards: async (c) => { cards.push(...c); } }, { via: 'web' });
-    return json(res, 200, { reply, cards: cards.map(({ genres, votes, ...m }) => m) });
+    const jobId = typeof id === 'string' && /^[\w-]{8,64}$/.test(id) ? `${user.id}:${id}` : `${user.id}:${Math.random()}`;
+    return json(res, 200, await chatResult(chatJobs.get(jobId) || startChat(user, jobId, text.trim().slice(0, 2000))));
+  }
+  const waiting = /^\/chat\/([\w-]{8,64})$/.exec(path);
+  if (waiting && req.method === 'GET') {
+    const job = chatJobs.get(`${user.id}:${waiting[1]}`);
+    if (!job) throw new HttpError(404, 'Het antwoord is kwijtgeraakt (de app is misschien net opnieuw gestart). Stuur je bericht nog eens.');
+    return json(res, 200, await chatResult(job));
   }
   if (route === 'DELETE /chat') { db.clearChat(user.id); return json(res, 200, { messages: [] }); }
   if (route === 'POST /link-code') return json(res, 200, db.createLinkCode(user.id));

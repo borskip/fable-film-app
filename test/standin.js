@@ -73,6 +73,7 @@ export const mock = http.createServer(async (req, res) => {
     const request = JSON.parse(body);
     if (ai.down.has(request.model)) { aiHits.push({ ...request, refused: true }); res.writeHead(429, { 'content-type': 'application/json' }).end('{"error":{"message":"limiet"}}'); return; }
     aiHits.push({ ...request, key: req.headers.authorization });
+    if (ai.slow) await new Promise((r) => setTimeout(r, ai.slow));
     const next = ai.script.shift() || aiText('Oké.');
     if (next.error) { status = next.error; out = { error: { message: 'Invalid API Key' } }; }
     else out = { id: `chatcmpl_${aiHits.length}`, object: 'chat.completion', model: request.model, choices: [{ index: 0, finish_reason: 'stop', message: typeof next === 'function' ? next(request) : next }] };

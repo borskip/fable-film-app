@@ -253,6 +253,27 @@ async function loadChat() {
   renderChat();
   $('#chat-log').lastElementChild?.scrollIntoView({ block: 'end' });
 }
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Stuurt een bericht en wacht op het antwoord, ook als de verbinding onderweg wegvalt. Na ruim twee minuten geven we het op. */
+async function askChat(text) {
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), (x) => x.toString(16).padStart(2, '0')).join('');
+  const until = Date.now() + 140e3;
+  for (let sent = false; Date.now() < until; ) {
+    try {
+      // Dezelfde id nog eens sturen kan geen kwaad: de server begint er dan niet opnieuw aan.
+      const res = await fetch(sent ? `/api/chat/${id}` : '/api/chat', { ...(sent ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, id }) }), signal: AbortSignal.timeout(30e3) });
+      const data = await res.json();
+      if (res.status === 401) showLogin();
+      if (!res.ok) throw Object.assign(new Error(data.error || 'Er ging iets mis'), { final: true });
+      if (!data.pending) return data;
+      sent = true;
+    } catch (err) {
+      if (err.final) throw err;
+      await wait(2000); // verbinding weg of te traag: opnieuw proberen
+    }
+  }
+  throw new Error('Dit duurt te lang. Probeer het zo nog eens; onder “Voor jou” en “Samen” vind je intussen ook tips.');
+}
 async function sendChat() {
   const input = $('#chat-input'), text = input.value.trim(), c = state.convo;
   if (!text || c.busy) return;
@@ -260,7 +281,7 @@ async function sendChat() {
   c.messages.push({ role: 'user', text }); c.busy = true;
   renderChat(); $('#chat-log').lastElementChild?.scrollIntoView({ block: 'end' });
   try {
-    const { reply, cards } = await api('POST', '/chat', { text });
+    const { reply, cards } = await askChat(text);
     c.messages.push({ role: 'assistant', text: reply, cards });
   } catch (err) { c.messages.push({ role: 'assistant', text: `⚠️ ${err.message}` }); }
   c.busy = false;
